@@ -57,6 +57,9 @@ markers = [
 cache-dir = "/tmp/ruff-cache-undula"
 line-length = 100
 target-version = "py310"
+# The example notebooks carry the house plotting preamble and import UNDULA only after
+# setting the process environment, so their cells are not linted.
+extend-exclude = ["examples/*.ipynb"]
 
 [tool.ruff.lint]
 select = ["E", "F", "W", "I", "NPY"]

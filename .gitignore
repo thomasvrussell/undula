@@ -15,7 +15,7 @@ dist/
 # Local environments and generated working outputs
 /.venv/
 /.venv-*/
-/example_output/
+example_output/
 /scratch/
 
 # Documentation build output

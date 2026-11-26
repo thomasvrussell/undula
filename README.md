@@ -34,10 +34,11 @@ python examples/run_example.py roman_reference_only
 ```
 
 This quickstart runs the paper's Roman reference-only demonstration, with all
-its exposures, on a CPU on a 128 × 128 tile, in about three minutes. The same
-script runs the paper's four demonstrations (Roman and JWST, reference-only
-and joint construction) at full size on a GPU; see
-[examples/README.md](examples/README.md) for the data and the results.
+its exposures, on a CPU on a 128 × 128 tile, in about three minutes. Four
+notebooks in `examples/` reproduce the paper's four demonstrations (Roman and
+JWST, reference-only and joint construction) step by step, with their figures,
+on a CPU or at full size on a GPU; see [examples/README.md](examples/README.md)
+for the data and the results.
 
 ## Author, citation and license
 

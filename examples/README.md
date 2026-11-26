@@ -1,8 +1,9 @@
 # UNDULA examples
 
-One script, `run_example.py`, runs the four demonstrations of Hu et al. (2026).
+Four notebooks reproduce the four demonstrations of Hu et al. (2026), one
+each; `run_example.py` runs the same cases from the command line.
 
-| Case | Data | What it shows |
+| Notebook | Data | What it shows |
 |---|---|---|
 | `roman_reference_only` | Roman WFI F106, references epochs 1-8, science epoch 13 | the reference-only construction (paper, Figure 3) |
 | `roman_joint` | Roman WFI F106, reference epoch 2, science epochs 12-17 | the joint construction (paper, Figure 3) |
@@ -12,6 +13,27 @@ One script, `run_example.py`, runs the four demonstrations of Hu et al. (2026).
 The Roman data are simulated exposures, as the paper uses them; the
 simulation itself is not part of this repository. The JWST data are the
 paper's calibrated NIRCam exposures, each cut down to the pixels the run uses.
+
+## The notebooks
+
+Each notebook runs one case step by step: it loads the data folder, builds the
+exposures, fits the static scene, subtracts, whitens, measures the supernova
+(AB magnitude, error, S/N, beside the paper's numbers) and draws the paper's
+UNDULA panels: the science exposure, the scene model, the native and delivered
+differences and the photometric weight. Switches in the first cell choose the
+backend and the optional products: the Monte Carlo variance map of the
+delivered difference, the leverage score of a joint fit, and the whitening
+check.
+
+- `BACKEND = "gpu"` runs the paper's 512 x 512 tile; the saved outputs come
+  from such a run on one A100.
+- `BACKEND = "cpu"` runs a 128 x 128 tile with all the exposures, on a laptop.
+
+The notebooks import `undula_examples.py` from this folder for the data
+folders, the Roman exposures and the figures; every UNDULA call is in the
+notebook itself. The two Roman notebooks build the exposures from arrays
+(UNDULA's array interface); the two JWST notebooks run the Level-2 workflow on
+calibrated files.
 
 ## Quickstart
 
@@ -98,4 +120,4 @@ calibrated files with SCI, ERR, DQ, AREA and VAR_* extensions. The Roman cases
 build the exposures from arrays (`undula.ReferenceExposure`,
 `undula.ScienceExposure`) and call the fit, the subtraction, the whitening and
 the photometry one by one: the route for data that does not come as
-JWST-style files. `run_example.py` shows both in full.
+JWST-style files.
