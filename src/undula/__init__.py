@@ -72,7 +72,7 @@ requires the optional CuPy and cuFINUFFT packages. Astropy and GalSim
 are imported only where needed.
 """
 
-__version__ = "0.5.1"
+__version__ = "0.5.2"
 
 from ._banner import set_banner_enabled
 from .detection import DetectionResult, score_map, score_positions

@@ -20,7 +20,7 @@
 
 
             UNbiased Differencing of Undersampled data via a Linear Algorithm
-                    UNDULA v0.5.1  |  Author: Lei Hu  |  BSD-3-Clause
+                    UNDULA v0.5.2  |  Author: Lei Hu  |  BSD-3-Clause
                          https://github.com/thomasvrussell/undula
 
 ██████████████████████████████████████████████████████████████████████████████████████████
