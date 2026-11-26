@@ -1,0 +1,63 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "undula"
+description = "UNDULA: UNbiased Differencing of Undersampled data via a Linear Algorithm"
+readme = "README.md"
+license = { text = "BSD-3-Clause" }
+authors = [
+    { name = "Lei Hu", email = "astroleihu@gmail.com" },
+]
+requires-python = ">=3.10"
+dependencies = [
+    "numpy>=1.24",
+    "scipy>=1.10",
+    "galsim>=2.4",
+]
+dynamic = ["version"]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Intended Audience :: Science/Research",
+    "License :: OSI Approved :: BSD License",
+    "Programming Language :: Python :: 3",
+    "Topic :: Scientific/Engineering :: Astronomy",
+]
+
+[project.optional-dependencies]
+fast = ["finufft>=2.2"]
+gpu = ["cupy-cuda12x", "cufinufft>=2.2"]
+fits = ["astropy>=5.3"]
+stpsf = ["astropy>=5.3", "pysiaf"]
+position = ["astropy>=5.3", "photutils>=2.0"]
+dev = ["pytest>=7.0", "pytest-cov", "ruff", "PyYAML>=6"]
+
+[project.urls]
+Homepage = "https://github.com/thomasvrussell/undula"
+
+[tool.setuptools.dynamic]
+version = { attr = "undula.__version__" }
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+undula = ["banner.txt"]
+
+[tool.pytest.ini_options]
+cache_dir = "/tmp/pytest-cache-undula"
+testpaths = ["tests"]
+markers = [
+    "nested: nested exact-covariance parity tests (minutes each); deselect with -m 'not nested'.  (Not named 'slow': pytest-astropy reserves that name and skips it unless --run-slow.)",
+    "heavy: long-running tests (deselect with -m 'not heavy' for a quick test pass).",
+]
+
+[tool.ruff]
+cache-dir = "/tmp/ruff-cache-undula"
+line-length = 100
+target-version = "py310"
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "NPY"]
+ignore = ["E741"]  # ambiguous variable names: l is a natural index here

@@ -1,0 +1,23 @@
+__pycache__/
+*.pyc
+*.egg-info/
+build/
+dist/
+.pytest_cache/
+.ruff_cache/
+.coverage
+*.fits
+*.npz
+
+# Example data: the four paper cases are downloads, never part of this repository.
+/examples/data/
+
+# Local environments and generated working outputs
+/.venv/
+/.venv-*/
+/example_output/
+/scratch/
+
+# Documentation build output
+/site/
+/.cache/

@@ -1,0 +1,49 @@
+# UNDULA
+
+**UNbiased Differencing of Undersampled data via a Linear Algorithm**
+
+UNDULA models the static sky in Fourier modes and fits each exposure through its
+own WCS and effective PSF. It implements both the **reference-only construction**
+and the **joint construction** of Hu et al. (2026), with covariance-aware
+photometry on the delivered difference image. No input pixel is resampled.
+
+The matrix-free solver runs in double precision on an NVIDIA GPU, the route for
+real data. Roman WFI, JWST and other undersampled imaging motivate the
+framework.
+
+## Install
+
+Python 3.10 or newer and, for real data, an NVIDIA GPU with CUDA 12 are
+required. From this repository's root:
+
+```bash
+python -m venv .venv
+source .venv/bin/activate
+python -m pip install -e '.[fast,gpu]'
+python -c "import undula; print(undula.__version__)"
+```
+
+Without a GPU, install `'.[fast]'`: the CPU route serves small problems; on
+real data it is far slower (a reference-only 512 × 512 field: about three
+minutes on one A100 GPU, 20 to 30 minutes on a 32-core CPU node).
+
+## Examples
+
+```bash
+python examples/run_example.py roman_reference_only
+```
+
+This quickstart runs the paper's Roman reference-only demonstration, with all
+its exposures, on a CPU on a 128 × 128 tile, in about three minutes. The same
+script runs the paper's four demonstrations (Roman and JWST, reference-only
+and joint construction) at full size on a GPU; see
+[examples/README.md](examples/README.md) for the data and the results.
+
+## Author, citation and license
+
+UNDULA is developed by **Lei Hu**. If you use it, cite Hu et al. (2026),
+*Unbiased Difference Imaging for Undersampled Space-Based Observations*
+(in preparation). See [CITATION.cff](CITATION.cff) for citation metadata.
+
+Copyright © 2026 Lei Hu. Licensed under the
+[BSD 3-Clause License](LICENSE) (`BSD-3-Clause`).

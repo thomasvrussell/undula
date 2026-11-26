@@ -1,0 +1,35 @@
+cff-version: 1.2.0
+title: "UNDULA: UNbiased Differencing of Undersampled data via a Linear Algorithm"
+message: "If you use this software, please cite the paper below."
+type: software
+authors:
+  - family-names: Hu
+    given-names: Lei
+    email: astroleihu@gmail.com
+license: BSD-3-Clause
+version: 0.5.1
+date-released: 2026-11-26
+repository-code: "https://github.com/thomasvrussell/undula"
+preferred-citation:
+  type: article
+  title: "Unbiased Difference Imaging for Undersampled Space-Based Observations"
+  authors:
+    - family-names: Hu
+      given-names: Lei
+    - family-names: Li
+      given-names: Xiangchong
+    - family-names: Sako
+      given-names: Masao
+    - family-names: Aldoroty
+      given-names: Lauren
+    - family-names: Zhang
+      given-names: Tianqing
+    - family-names: Zhou
+      given-names: Alan Junzhe
+    - family-names: Wang
+      given-names: Lifan
+    - family-names: Zhuang
+      given-names: Ming-Yang
+    - name: "NASA Roman Supernova Project Infrastructure Team"
+  year: 2026
+  journal: "in preparation"

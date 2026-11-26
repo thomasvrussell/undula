@@ -1,0 +1,3 @@
+include CITATION.cff
+prune tests
+global-exclude *.py[cod] __pycache__

@@ -1,0 +1,69 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+env:
+  OMP_NUM_THREADS: '2'
+  OPENBLAS_NUM_THREADS: '1'
+  MKL_NUM_THREADS: '1'
+
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install Ruff
+        run: python -m pip install ruff
+      - name: Lint source, examples and tests
+        run: ruff check src examples tests
+
+  package:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ['3.10', '3.11', '3.12', '3.13']
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+      - name: Install the base package (NumPy, SciPy, GalSim)
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -e .
+      - name: Verify the dependency-minimal environment
+        # GalSim is a required dependency and brings Astropy with it; `import undula`
+        # must still load neither of them (both are imported only where used).
+        run: |
+          python - <<'PY'
+          import importlib.util
+          import sys
+          optional = ('finufft', 'cupy', 'cufinufft', 'pysiaf', 'photutils', 'stpsf')
+          found = [name for name in optional if importlib.util.find_spec(name) is not None]
+          assert not found, f'Core CI must not rely on optional dependencies: {found}'
+          import undula  # noqa: F401
+          loaded = [name for name in ('astropy', 'galsim') if name in sys.modules]
+          assert not loaded, f'import undula must stay light, but it loaded {loaded}'
+          PY
+      - name: Install the recommended CPU engine only
+        run: python -m pip install -e '.[fast]'
+      - name: Verify the CPU engine installs without GPU or optional astronomy packages
+        run: |
+          python - <<'PYTHON'
+          import importlib.util
+          assert importlib.util.find_spec('finufft') is not None
+          optional = ('cupy', 'cufinufft', 'pysiaf', 'photutils', 'stpsf')
+          found = [name for name in optional if importlib.util.find_spec(name) is not None]
+          assert not found, f'The CPU install must not bring GPU/optional astronomy packages: {found}'
+          PYTHON
+
