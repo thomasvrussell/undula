@@ -26,6 +26,13 @@ stationarity approximation or Fourier-shift one undersampled template to
 invent other source phases. The cost is one covariance action per distinct
 candidate, plus a response solve for a member of a joint fit. Use arbitrary
 positions for bounded inspections; dense maps can be expensive.
+
+Beta, beyond the paper: the paper defines no detection statistic (its
+Figure 5 (fig:jwst-difference) 'PSF-filtered diff.' is a separate matched
+filter). The variance is the delivered physical covariance of Eq. 147
+(eq:delivered-physical-covariance) applied to the response; M T = 0 is
+Eq. 75 (eq:joint-deflation-properties) and protects only the adopted
+triplet.
 """
 
 from __future__ import annotations
@@ -122,11 +129,15 @@ def score_positions(diff, positions, *, transform=None, covariance="physical",
                     progress=None):
     """Evaluate the complete-response score at arbitrary floating plane positions.
 
-    For each candidate the delivered response h is the weight. The returned
-    numerator is h.T d and its variance is h.T C h, where d is the delivered
-    difference and C is its covariance AFTER the same frozen transform V.
-    A supplied support is a boolean mask in that delivered domain (or a
-    callable position -> mask); it restricts h before both operations.
+    Beta: the detection score is still in beta. Its interface, defaults and
+    outputs may change in a later version.
+
+    For each candidate the delivered response ``resp_vec`` is the weight. The
+    returned numerator is ``resp_vec.T @ d`` and its variance is
+    ``resp_vec.T @ C @ resp_vec``, where ``d`` is the delivered difference and
+    ``C`` is its covariance AFTER the same frozen transform V. A supplied
+    support is a boolean mask in that delivered domain (or a callable
+    position -> mask); it restricts ``resp_vec`` before both operations.
     Every candidate therefore receives its own true variance normalization.
 
     Physical covariance is the default and requires every contributing
@@ -279,8 +290,9 @@ def score_positions(diff, positions, *, transform=None, covariance="physical",
         response = _native_response(diff, position, valid, nested_tol, maxiter)
         if diff.is_joint_member:
             provenance["response_solves"] += 1
-        h = response if transform is None else np.asarray(transform.apply(response), float).ravel()
-        if h.shape != data.shape or not np.all(np.isfinite(h)):
+        resp_vec = (response if transform is None
+                    else np.asarray(transform.apply(response), float).ravel())
+        if resp_vec.shape != data.shape or not np.all(np.isfinite(resp_vec)):
             raise ValueError("The transformed source response has an invalid shape "
                              "or nonfinite values")
         mask = fixed_support
@@ -290,14 +302,14 @@ def score_positions(diff, positions, *, transform=None, covariance="physical",
                 raise ValueError("support(position) must return a boolean delivered-domain mask")
             mask = mask.ravel()
         if mask is not None:
-            h = np.where(mask, h, 0.0)
-        out.numerators[i] = float(h @ data)
+            resp_vec = np.where(mask, resp_vec, 0.0)
+        out.numerators[i] = float(resp_vec @ data)
         for name, delivered in additional_data.items():
-            out.additional_numerators[name][i] = float(h @ delivered)
-        if not np.any(h):
+            out.additional_numerators[name][i] = float(resp_vec @ delivered)
+        if not np.any(resp_vec):
             out.reasons[i] = "source-response-vanishes-on-support"
         else:
-            variance = _weight_variance(cov, h, transform)
+            variance = _weight_variance(cov, resp_vec, transform)
             provenance["covariance_actions"] += 1
             out.variances[i] = variance
             if not np.isfinite(variance) or variance <= 0:

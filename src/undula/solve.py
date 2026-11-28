@@ -7,24 +7,24 @@ oslash of Section 5 (omitted for the reference-only construction, J for
 the joint one):
 
     H_{oslash,lam} := H_oslash + lam I,
-    H_{oslash,lam} f_{oslash,lam,0}    = rho_oslash,
-    H_{oslash,lam} f_{oslash,lam,iota} = rho_oslash + lam f_{oslash,lam,iota-1},
-                                                   iota = 1, ..., k,
+    H_{oslash,lam} fhat_{oslash,lam,0}    = rho_oslash,
+    H_{oslash,lam} fhat_{oslash,lam,iota} = rho_oslash + lam fhat_{oslash,lam,iota-1},
+                                                      iota = 1, ..., k,
 
 (Eqs. "generic-ridged-normal-matrix" / "static-refinement-workflow").
 Every round is a linear system with the same matrix and a different
 right-hand side, solved by CG preconditioned with diag(H_{oslash,lam})
 from the action of H_{oslash,lam} on a trial coefficient vector alone.
-`ridged_solve` solves round iota for its increment:
-with r_iota := rho_oslash - H_oslash f_{iota-1},
+`ridged_solve` solves round iota for its INCREMENT: with
+r_iota := rho_oslash - H_oslash fhat_{iota-1},
 
     H_{oslash,lam} delta_iota = r_iota   (from zero),
-    f_iota = f_{iota-1} + delta_iota,
+    fhat_iota = fhat_{iota-1} + delta_iota,
 
 which is the same round of Eq. "static-refinement-workflow" (substitute
-f_iota = f_{iota-1} + delta_iota), with the CG tolerance judged relative
-to |r_iota| instead of |rho_oslash + lam f_{iota-1}|.  The estimate
-after k refinement steps, f_{oslash,lam,k}, is the static-scene fit
+fhat_iota = fhat_{iota-1} + delta_iota), with the CG tolerance judged relative
+to |r_iota| instead of |rho_oslash + lam fhat_{iota-1}|.  The estimate
+after k refinement steps, fhat_{oslash,lam,k}, is the static-scene fit
 delivered.
 
 Closed form (paper Eq. "regularized-reconstruction", Section 3.2; joint
@@ -32,7 +32,7 @@ Eq. "joint-solution-map"; the reconstruction map G = Q A^H Sigma~^{-1}
 is Eq. "reference-reconstruction-map"; the action is Eq.
 "solution-map-action"): the converged workflow is the fixed linear map
 
-    f_{lam,k} = Q_{lam,k} rho,
+    fhat_{lam,k} = Q_{lam,k} rho,
     Q_{lam,k} := H_lam^{-1} sum_{iota=0}^{k} (lam H_lam^{-1})^iota,
 
 a Hermitian polynomial in H_lam^{-1}.  On an eigenmode of H with
@@ -40,10 +40,9 @@ sensitivity s_r the map multiplies the Moore-Penrose coefficient by the
 shrinkage factor phi_{lam,k,r} = 1 - (lam/(s_r+lam))^(k+1).  `q_apply`
 evaluates Q_{lam,k} v exactly as Eq. "solution-map-action" prescribes:
 it reruns the fit's own scheme, `ridged_solve` in its increment form,
-with v in place of rho_oslash, so that the fit and the solution
-map applied to rho are one computation at any tolerance (unlike summing
-the power series of Eq. "regularized-reconstruction" term by term,
-where later solves never correct earlier CG error).  The application of Q is the primitive
+with v in place of rho_oslash, so that the fit and the solution map
+applied to rho are one computation at ANY tolerance.  The application
+of Q is the primitive
 behind every covariance product of the package (Pi_{lam,k} = Q H Q at
 the scene-independent covariance, the difference covariance, the
 background whitener, cross-epoch terms); those callers reach it through
@@ -116,9 +115,11 @@ class ConvergenceError(RuntimeError):
     Raised by `check_converged`, which every model-level solve applies
     (``SceneFitConfig.allow_unconverged=False``, the default): a solve
     that has not reached its tolerance is not the paper's quantity (Eq.
-    "solution-map-action" and Secs. 5.3-5.7 compute every action by CG
-    solves; the tolerance each solve must reach is the package's, the
-    paper names none), so it may not enter a product silently.
+    "solution-map-action": the solution-map actions, and through them the
+    covariance actions, are CG solves; Secs. 2-6 fix no tolerance, so the
+    tolerance each solve must reach is the package's; the demonstration
+    sections quote the ones they used), so it may not enter a product
+    silently.
     ``info`` holds the offending `CGInfo`.
     """
 
@@ -613,8 +614,6 @@ def _pcg(apply_op, rhs, precond=None, warm_start=None, tol=1e-9,
     raises on nonconvergence: the model-level solves apply `check_converged`.
     Invalid tolerance or iteration controls raise ValueError at entry.
 
-    Returns (solution, CGInfo).
-
     Residual replacement: when the recursion stops on its tolerance but
     the true residual is still above ``tol`` (drift of the running
     residual, float32 recursion error), the solve restarts from
@@ -636,7 +635,7 @@ def _pcg(apply_op, rhs, precond=None, warm_start=None, tol=1e-9,
                 Eq. 119 (eq:generic-ridged-action) (Table 1 (tab:actions) actions S3, S4)
       precond   for a fit round, the Jacobi preconditioner \operatorname{diag}(H_{\oslash,\lambda})
                 (`jacobi_precond`)
-    Beyond the paper: the stopping rule.  The paper names the CG method but no tolerance: a solve
+    Beyond the paper: the stopping rule.  Secs. 2-6 name the CG method but no tolerance: a solve
       here is converged when its TRUE relative residual |rhs - op(x)| / |rhs| is at or below tol,
       and a solve whose running residual met tol while its true one did not restarts from its
       iterate (residual replacement).
@@ -923,22 +922,22 @@ def ridged_solve(apply_H, rhs, lam, precond=None, refine=0, tol=1e-9,
                  on_round=None, verbose=True) -> tuple[np.ndarray, list[CGInfo]]:
     r"""The regularized static-scene workflow of Eq.
     "static-refinement-workflow" (Eq. "static-refinement" /
-    "joint-refinement"): the initial ridged solve H_lam f_0 = rhs from
+    "joint-refinement"): the initial ridged solve H_lam fhat_0 = rhs from
     zero, then k = `refine` refinement rounds.
 
-    Round iota >= 1 is solved for its increment:
-    r_iota = rhs - H f_{iota-1} (formed from the true residual the
+    Round iota >= 1 is solved for its INCREMENT:
+    r_iota = rhs - H fhat_{iota-1} (formed from the true residual the
     preceding round's convergence test already computed,
-    r_iota = r + lam delta, instead of one more
-    application of the unridged operator), H_lam delta = r_iota by CG
-    from zero with
-    the tolerance relative to |r_iota|, f_iota = f_{iota-1} + delta.
-    This is exactly the round H_lam f_iota = rhs + lam f_{iota-1} of the
+    r_iota = r + lam delta, instead of one more application of the
+    unridged operator), H_lam delta = r_iota by CG from zero with the
+    tolerance relative to |r_iota|, fhat_iota = fhat_{iota-1} + delta.
+    This is exactly the round H_lam fhat_iota = rhs + lam fhat_{iota-1} of the
     paper, started from the preceding iterate as Sec. 5.3 prescribes
-    (the CG iterates of delta from zero are those of f_iota from
-    f_{iota-1}); only the tolerance is judged relative to |r_iota|
-    (rather than warm-starting the direct form relative to |rhs|, where
-    the initial residual ~lam |f| can stop round 1 at zero iterations).
+    (the CG iterates of delta from zero are those of fhat_iota from
+    fhat_{iota-1}); judging the tolerance relative to |r_iota| rather
+    than |rhs| prevents a warm-started round from stopping after zero
+    iterations when lam |fhat| is already below tol |rhs|, and keeps the
+    fit identical to the solution-map action.
 
     With an arbitrary coefficient vector g in place of rho_oslash this
     is the solution-map action of Eq. "solution-map-action",
@@ -966,7 +965,7 @@ def ridged_solve(apply_H, rhs, lam, precond=None, refine=0, tol=1e-9,
     verbose  : True (the fit): each round is logged at INFO.  False (the
                solution-map actions, run thousands of times by the
                covariance products): at DEBUG.
-    Returns (f_{lam,k}, list of CGInfo, one per round that ran).  Each
+    Returns (fhat_{lam,k}, list of CGInfo, one per round that ran).  Each
     round's ``CGInfo.seconds`` is its wall time.  A round that ran zero iterations is
     logged (at WARNING when its right-hand side was not zero and
     ``verbose``).
@@ -1002,7 +1001,7 @@ def ridged_solve(apply_H, rhs, lam, precond=None, refine=0, tol=1e-9,
     Beyond the paper: the stopping rule.  Each round \iota \ge 1 is solved for its increment from
       zero, which runs the CG iterates of the printed round started from the preceding iterate, and
       its tolerance is judged on the true residual relative to the increment's right-hand side;
-      the paper names the CG method but no tolerance.
+      Secs. 2-6 name the CG method but no tolerance.
     """
     xp = np if xp is None else xp
     lam = float(lam)
@@ -1029,17 +1028,17 @@ def ridged_solve(apply_H, rhs, lam, precond=None, refine=0, tol=1e-9,
     delta = x                                     # the solution of the round just solved
     for iota in range(1, int(refine) + 1):
         t_round = time.perf_counter()
-        # rho - H f_{iota-1}, WITHOUT another application of H: the round
+        # rho - H fhat_{iota-1}, WITHOUT another application of H: the round
         # just solved left its true residual r = b - H_lam delta (the vector
         # its convergence test was made on), and
-        #   rho - H f_{iota-1} = r + lam delta
-        # (for iota = 1: b = rho, delta = f_0; afterwards b is the
-        # preceding round's right-hand side and f gained delta)
+        #   rho - H fhat_{iota-1} = r + lam delta
+        # (for iota = 1: b = rho, delta = fhat_0; afterwards b is the
+        # preceding round's right-hand side and fhat gained delta)
         r_iota = r_true + lam * delta
         delta, info, r_true = _pcg(apply_ridged, r_iota, precond=precond, tol=tol,
                                    maxiter=maxiter, xp=xp,
                                    label=f"{label} round {iota}")
-        x = x + delta                             # f_iota = f_{iota-1} + delta
+        x = x + delta                             # fhat_iota = fhat_{iota-1} + delta
         info.seconds = time.perf_counter() - t_round
         _log_round(iota, info, verbose)
         infos.append(info)
@@ -1055,9 +1054,9 @@ def ridged_solve_many(apply_H_many, rhs, lam, precond=None, refine=0,
     r"""`ridged_solve` for a BATCH of right-hand sides ``rhs`` (leading
     axis M), in lockstep through a batched operator: every round is one
     `pcg_many` call, round 0 from zero and round iota >= 1 for its
-    increment r_iota = rhs - H f_{iota-1}, with one
-    tolerance per column.  Per column the iterates are those of a
-    standalone `ridged_solve` (up to the summation order of the batched
+    increment r_iota = rhs - H fhat_{iota-1}, with one tolerance per
+    column.  Per column the iterates are those of a standalone
+    `ridged_solve` (up to the summation order of the batched
     application), so with g in place of rho it applies the solution map
     of Eq. "solution-map-action" to every column (the batched route of
     the Monte Carlo draws, ``SceneModel.q_apply_many``).
@@ -1106,7 +1105,7 @@ def ridged_solve_many(apply_H_many, rhs, lam, precond=None, refine=0,
     delta = x
     for iota in range(1, int(refine) + 1):
         t_round = time.perf_counter()
-        # rho - H f_{iota-1} per column, from the true residual of the round
+        # rho - H fhat_{iota-1} per column, from the true residual of the round
         # just solved (see `ridged_solve`): no extra application of H
         r_iota = r_true + lam * delta
         delta, info, r_true = _pcg_many(apply_ridged_many, r_iota, precond=precond,
@@ -1152,6 +1151,15 @@ def q_apply(apply_H, v, lam, k, precond=None, tol=1e-9, maxiter=300,
     v = rho_oslash and the fit's operator, preconditioner, tolerance and
     iteration cap it IS the fit (unlike summing the power series term by
     term, whose later solves do not correct earlier CG error).
+
+    lam = 0 (the exact choice): Q_{0,k} = H^+ (Eqs. "scene-estimator" /
+    "joint-scene-solution"): one solve of H x = v WITHOUT a
+    preconditioner from zero (the Moore-Penrose solution for v in
+    Range(H)); the refinement rounds are skipped.  For v outside
+    Range(H) (the existence condition Null(A) in Null(B) fails for the
+    exposure behind v) plain CG cannot reach H^+ v: its true residual is
+    at least |P_Null(H) v| / |v| and the iterate may diverge; the record
+    is unconverged, and the model level refuses the product.
 
     records : optional list; every round's CGInfo is also appended to it.
 

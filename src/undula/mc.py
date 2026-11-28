@@ -90,13 +90,13 @@ Products: `variance_map`, `covariance_disk`, `flux_variance`, and
 `flux_light_curve_covariance` (the full cross-epoch flux covariance of
 a set of difference products sharing this fit), all sample moments of
 `NoiseEnsemble.difference_draws`.  With a transformation V (the adopted
-whitening V-bullet) the flux products contract the whitened draws
+whitening V-bullet) the flux products contract the WHITENED draws
 V d^(s) with the delivered-frame weight; no weight is pulled back onto
-the native draws.  Each
-product records its own component, the covariance its draws describe
-(`NoiseEnsemble.product_component`: 'mixed' when the fit images and the
-product's science image were drawn from different covariances;
-``return_component=True``, ``CovarianceDisk.component``).
+the native draws.  Each product records its own component, the
+covariance its draws describe (`NoiseEnsemble.product_component`:
+'mixed' when the fit images and the product's science image were drawn
+from different covariances; ``return_component=True``,
+``CovarianceDisk.component``).
 The dense small-tile oracles in ``undula.oracle`` provide an independent
 check on the estimates.
 
@@ -229,16 +229,12 @@ class CovarianceDisk:
 
 
 def _science_pieces(diff: DifferenceResult):
-    """(valid mask, Xi~ diagonal on valid pixels, weighted-mean power
-    |W_{l alpha}|^2 of the science centered transfer (paper Eq.
-    "science-centered-transfer"; unused by the products here), plane
-    positions), all host."""
+    """(valid mask, Xi~ diagonal on valid pixels, plane positions), all host."""
     sci = diff.science_operator
     w = np.asarray(_to_host(sci.weights), float)
     valid = w > 0
-    xi = np.where(valid, 1.0 / np.where(valid, w, 1.0), 0.0)
-    w2 = np.asarray(_to_host(sci.gram_diag()), float).ravel() / w.sum()
-    return valid, xi, w2, sci.geometry.positions
+    xi_si = np.where(valid, 1.0 / np.where(valid, w, 1.0), 0.0)
+    return valid, xi_si, sci.geometry.positions
 
 
 def _disk_indices(diff, center, radius):
@@ -246,7 +242,7 @@ def _disk_indices(diff, center, radius):
     cy, cx = float(center[1]), float(center[0])
     rr, cc = np.mgrid[0:ny, 0:nx]
     inside = (rr - cy) ** 2 + (cc - cx) ** 2 <= float(radius) ** 2
-    valid, _, _, _ = _science_pieces(diff)
+    valid, _, _ = _science_pieces(diff)
     sel = np.flatnonzero(inside.ravel() & valid)
     if sel.size == 0:
         raise ValueError("no valid pixels inside the requested disk")
@@ -298,7 +294,9 @@ class NoiseEnsemble:
     Sec. 5.7 (sec:monte-carlo), Complementary Monte Carlo Noise Propagation.
       model           the frozen fit \widehat f_{\oslash,\lambda,k} =
                         Q_{\oslash,\lambda,k}\rho_\oslash  Eq. 116 (eq:generic-regularized-fit)
-      n_mc            N_{\rm MC}                                Sec. 5.7 (sec:monte-carlo)
+      n_mc            N_{\rm MC}, the number of realizations (the symbol of
+                        Sec. 6.1 (sec:overfitting-certificate); the ensemble of
+                        Sec. 5.7 (sec:monte-carlo))
       tol, maxiter    the draw solves Q_{\oslash,\lambda,k}g    Eq. 122 (eq:solution-map-action)
       component       'physical': \Sigma, \Xi; 'scene-independent': \widetilde\Sigma, \widetilde\Xi
                         Eq. 43 (eq:physical-noise-covariances),
@@ -352,7 +350,7 @@ class NoiseEnsemble:
         if ops is None:
             raise ValueError("the fit's normal operator does not retain "
                              "per-exposure response operators")
-        terms = _weighted_science_exposures(model)
+        members = _weighted_science_exposures(model)
         rng = np.random.default_rng(seed)
         # noise is DRAWN from the physical variances of the images
         # (physical_noise, Eq. "physical-noise-covariances"), while the
@@ -369,7 +367,7 @@ class NoiseEnsemble:
 
         def std_of(w, exposure, label):
             """Per-pixel noise STANDARD DEVIATION of one image: the square
-            root of its diagonal physical variance (sigma_i or xi_{b,l},
+            root of its diagonal physical variance (Sigma_ii or Xi_ll,
             the diagonal specialization of Sigma and Xi_b of Eq.
             "physical-noise-covariances"), read from the image, or of its
             scene-independent variance 1 / w~ (fallback / requested)."""
@@ -392,10 +390,10 @@ class NoiseEnsemble:
             ref_std.append(std_of(
                 w, exposure, f"reference exposure {a}"))
         sci_std = []
-        for b, term in enumerate(terms):
-            w = np.asarray(_to_host(term.op.weights), float)
+        for b, member in enumerate(members):
+            w = np.asarray(_to_host(member.op.weights), float)
             sci_std.append(std_of(
-                w, getattr(term, "science", None), f"science exposure {b} (fitted)"))
+                w, getattr(member, "science", None), f"science exposure {b} (fitted)"))
         # the variance each fitted science image was drawn from: also the
         # zeta baseline of a member (the baseline and the draws use one
         # variance)
@@ -421,7 +419,7 @@ class NoiseEnsemble:
             # immediately and is frozen; no second plan set is built)
             eps_c = [np.zeros((self.batch, s.size)) for s in ref_std]
             eta_c = [np.zeros((self.batch, s.size)) for s in sci_std]
-            for j in range(mc):     # eps^(s) = sqrt(sigma) z, eta^(s) = sqrt(xi) z
+            for j in range(mc):     # eps^(s) = sqrt(Sigma_ii) z, eta^(s) = sqrt(Xi_ll) z
                 for a, s in enumerate(ref_std):
                     eps_c[a][j] = rng.normal(size=s.size) * s
                 for b, s in enumerate(sci_std):
@@ -431,10 +429,10 @@ class NoiseEnsemble:
             for op, eps in zip(ops, eps_c):
                 rhs += op.adjoint_weighted_many(
                     xp.asarray(eps).astype(complex))
-            for b, (term, eta) in enumerate(zip(terms, eta_c)):
+            for b, (member, eta) in enumerate(zip(members, eta_c)):
                 self.eta[b][m0:m0 + mc] = eta[:mc]
-                rhs += term.op.adjoint_many(_apply_weighting_many(
-                    term, xp.asarray(eta).astype(complex)))
+                rhs += member.op.adjoint_many(_apply_weighting_many(
+                    member, xp.asarray(eta).astype(complex)))
             e, it = model.q_apply_many(rhs, tol=self.tol,
                                        maxiter=self.maxiter)
             iters += int(it)
@@ -499,17 +497,17 @@ class NoiseEnsemble:
         xp = self.model.xp
         sci = diff.science_operator
         valid = np.asarray(_to_host(sci.weights), float) > 0
-        F = np.empty((self.n_mc, valid.size))
+        rendered_draws = np.empty((self.n_mc, valid.size))
         side = self.model.modes.side
         for m0 in range(0, self.n_mc, self.batch):
             _trim_pool(xp)
             mc = min(self.batch, self.n_mc - m0)
-            E = xp.zeros((self.batch, side, side), complex)  # pad: reuse plans
-            E[:mc] = xp.asarray(np.stack(self.draws[m0:m0 + mc]))
-            R = sci.apply_many(E).real
-            F[m0:m0 + mc] = np.asarray(_to_host(R[:mc])) * valid
-        self._rendered.set(diff, F)
-        return F
+            e_batch = xp.zeros((self.batch, side, side), complex)  # pad: reuse plans
+            e_batch[:mc] = xp.asarray(np.stack(self.draws[m0:m0 + mc]))
+            batch_rendered = sci.apply_many(e_batch).real
+            rendered_draws[m0:m0 + mc] = np.asarray(_to_host(batch_rendered[:mc])) * valid
+        self._rendered.set(diff, rendered_draws)
+        return rendered_draws
 
     # -- science-noise and complete difference draws ----------------------
     def science_draws(self, diff: DifferenceResult) -> np.ndarray:
@@ -520,9 +518,8 @@ class NoiseEnsemble:
         (``eta[b]``, drawn at construction from the image's physical map
         or its fallback), so the fit and the difference share one
         realization and the science--scene cross terms of paper Eq.
-        "joint-cd" are retained; an ``xi=`` for a member raises
-        ValueError (its draws cannot change after the fit).  Any other
-        product draws
+        "joint-cd" are retained (the variance comes from the image's
+        ``physical_noise``; there is no variance argument).  Any other product draws
         eta^(s) = sqrt(Xi) z^(s) from its image's physical map
         (``diff.science.physical_noise``), or from its scene-independent
         ``noise`` (Xi~) when it carries none -- with one warning per image
@@ -567,7 +564,7 @@ class NoiseEnsemble:
         b = self._member_index(diff)
         if b is not None:
             return self._eta_variance[b]
-        valid, xi_w, _, _ = _science_pieces(diff)
+        valid, xi_si, _ = _science_pieces(diff)
         pv = (None if self.requested_component == "scene-independent"
               else physical_variance(diff.science))
         entry = self._subseeds.get(diff.science)
@@ -582,7 +579,7 @@ class NoiseEnsemble:
                     self._next_subseed += 1
                     self._subseeds.set(diff.science, entry)
                 entry["warned"] = True
-            return np.where(valid, xi_w, 0.0)
+            return np.where(valid, xi_si, 0.0)
         self.image_components[label] = "physical"
         return np.where(valid, pv, 0.0)
 
@@ -670,10 +667,14 @@ class NoiseEnsemble:
 
         transform : optional `WhiteningTransform` V.  With it the map
              describes the DELIVERED product V D, from the whitened
-             draws; in the background it is the whitening closure, so a
-             value near 1 there is the certificate, not a coincidence.
+             draws; in the background, where the scene-independent
+             component dominates, a value near 1 is expected for an
+             accurate whitening; this is a consistency check, the paper's
+             assessment is Sec. 6.2, Eq. 157 (`whitening.whitening_check`).
         return_component : True returns (map, component), the covariance
              the draws of this product describe (`product_component`).
+        pixel_indices : optional 1-D flat science-pixel indices; returns
+             only their variances, as a flat array (NaN on masked pixels).
 
         Paper
         -----
@@ -690,7 +691,7 @@ class NoiseEnsemble:
           its scene-independent variance (\widetilde\Sigma or \widetilde\Xi of
           Eq. 60 (eq:practical-input-covariance-components)), which ``return_component`` reports.
         """
-        valid, _, _, _ = _science_pieces(diff)
+        valid, _, _ = _science_pieces(diff)
         if pixel_indices is not None:
             pixel_indices = np.asarray(pixel_indices)
             if (pixel_indices.ndim != 1 or pixel_indices.dtype.kind not in 'iu'
@@ -756,8 +757,10 @@ class NoiseEnsemble:
         fallback): script-G_b^inf = T^H Xi^{-1} T and
         I_b^inf = 1 / [(script-G_b^inf)^{-1}]_11.  zeta equals the paper's
         zeta_b (Eq. "snr-retention") when ``omega`` is the covariance-aware
-        weight of Eq. "flux-weight" on those templates; any other weight
-        calibrated on them gives a smaller value.  Default weight (native
+        weight of Eq. "flux-weight" on those templates, or, with a
+        transform, the adopted weight of Eq. "local-weight" (Eq.
+        "computable-snr"); no weight calibrated on them gives a larger
+        value than the covariance-aware one.  Default weight (native
         only): the scene-blind template weight on the same triplet,
         Xi~^{-1} T (T^H Xi~^{-1} T)^{-1} e_1. Joint members default to
         their fitted position. A supplied ``omega`` is rescaled to unit
@@ -771,12 +774,11 @@ class NoiseEnsemble:
 
         transform : optional `WhiteningTransform` V-bullet (or any V with
              ``apply`` / ``adjoint``) for a weight frozen in the DELIVERED
-             coordinates, e.g. `support_weight(..., transform=V)`, the
-             production weight.  The whitened draws V d^(s)
-             (`difference_draws(transform=V)`) are contracted with omega
-             itself rather than pulling the weight back onto the native
-             draws, the
-             template is tau = V T, and the baseline is formed in the
+             coordinates, e.g. `support_weight(..., transform=V)`.  The
+             WHITENED draws V d^(s) (`difference_draws(transform=V)`) are
+             contracted with omega itself (never pulled back onto the
+             native draws), the template is tau = V T, and the baseline is
+             formed in the
              same output space, script-G^inf = tau^H (V Xi V^H)^+ tau (Eq.
              "ideal-reference-weight"), by checked conjugate gradients.  A
              transform requires ``omega``.
@@ -806,7 +808,10 @@ class NoiseEnsemble:
                         \mathcal I_b^\infty at \Theta = V\Xi V^\dagger
                         Eq. 57 (eq:snr-retention), Eq. 102 (eq:joint-snr-retention),
                         Eq. 55 (eq:ideal-reference-weight), Eq. 56 (eq:ideal-reference-snr),
-                        Eq. 45 (eq:science-side-transformation)
+                        Eq. 45 (eq:science-side-transformation);
+                        Eq. 155 (eq:computable-snr): with ``transform`` and the adopted
+                        weight of Eq. 150, the retention factor of Sec. 5.6 (Eq. 155 over
+                        Eq. 56 under V = \mathcal V^\bullet_\oslash)
         Differs from the paper: as in `NoiseEnsemble`, an image without a physical map is drawn from
           its scene-independent variance (\widetilde\Sigma or \widetilde\Xi of
           Eq. 60 (eq:practical-input-covariance-components)), which ``return_component`` reports.
@@ -814,8 +819,8 @@ class NoiseEnsemble:
           weight \widetilde\Xi^{-1}T(\mathcal G^{-1})^{c1}, with the Gram matrix \mathcal G of
           Eq. 74 (eq:joint-deflated-precision), which the paper does not use for photometry; for any
           weight other than the covariance-aware one of Eq. 49 (eq:flux-weight) (joint
-          Eq. 98 (eq:joint-flux-weight)), zeta is the ratio of Eq. 57 (eq:snr-retention) formed with
-          that weight's variance.
+          Eq. 98 (eq:joint-flux-weight)) or the adopted weight of Eq. 150 (eq:local-weight),
+          zeta is the ratio of Eq. 57 (eq:snr-retention) formed with that weight's variance.
         """
 
         _refuse_scene_only(diff, "NoiseEnsemble.flux_variance")
@@ -824,24 +829,23 @@ class NoiseEnsemble:
                 "flux_variance(transform=V) needs omega, the delivered-frame weight "
                 "to check (e.g. photometry.support_weight(..., transform=V)); the "
                 "default template weight is a native-frame weight")
-        valid, xi_w, _, _ = _science_pieces(diff)
+        valid, xi_si, _ = _science_pieces(diff)
         xi_b = self._science_variance(diff)       # the variance of the draws
         d = None  # Defer draw evaluation until the weight passes calibration.
         if positions is None:
-            if diff.fitted_position is None:
+            if diff.x_adopted is None:
                 raise ValueError("positions is required unless the "
                                  "exposure is a joint-fit member")
-            positions = diff.fitted_position
+            positions = diff.x_adopted
         pos = np.atleast_2d(np.asarray(positions, float))
         var = np.empty(pos.shape[0])
         zeta = np.empty(pos.shape[0])
         inv_b = np.where(valid, 1.0 / np.where(valid, xi_b, 1.0), 0.0)
-        inv_w = np.where(valid, 1.0 / np.where(valid, xi_w, 1.0), 0.0)
+        w_si = np.where(valid, 1.0 / np.where(valid, xi_si, 1.0), 0.0)
         for i, x_adopted in enumerate(pos):
             T, _ = diff.template_columns(x_adopted)
             T = np.where(valid[:, None], np.asarray(T, float), 0.0)
             if transform is None:
-                _t = T[:, 0]
                 # the baseline of Eq. "ideal-reference-snr", profiled over the
                 # same calibration templates as the weight: G_inf is the
                 # baseline's template calibration matrix script-G_b^inf
@@ -852,21 +856,21 @@ class NoiseEnsemble:
                                      f"{x_adopted} is not positive")
                 info_inf = float(1.0 / G_inf_inv[0, 0])
                 if omega is None:
-                    W = inv_w[:, None] * T
-                    G = T.T @ W
-                    om = W @ np.linalg.solve(G, np.eye(T.shape[1])[:, 0])
+                    U = w_si[:, None] * T
+                    G = T.T @ U
+                    om = U @ np.linalg.solve(G, np.eye(T.shape[1])[:, 0])
                 else:
                     om = np.asarray(omega, float).ravel()
                 om = _calibrated_mc_weight(om, T)
             else:
                 from .photometry import _transformed_baseline
 
-                tau = np.stack([np.asarray(transform.apply(T[:, j]), float).ravel()
-                                for j in range(T.shape[1])], axis=1)   # tau = V T
-                om = _calibrated_mc_weight(omega, tau)
+                T_trans = np.stack([np.asarray(transform.apply(T[:, j]), float).ravel()
+                                    for j in range(T.shape[1])], axis=1)   # script-T = V T
+                om = _calibrated_mc_weight(omega, T_trans)
                 baseline_records = []
                 info_inf = _transformed_baseline(
-                    transform, xi_b, tau, 1e-10, max(1000, 4 * tau.shape[0]),
+                    transform, xi_b, T_trans, 1e-10, max(1000, 4 * T_trans.shape[0]),
                     bool(getattr(getattr(self.model, "config", None),
                                  "allow_unconverged", False)),
                     label="Monte Carlo zeta baseline", records=baseline_records)
@@ -905,9 +909,10 @@ class NoiseEnsemble:
                  science exposure, and refused otherwise: the adopted
                  whitening is frozen per exposure) declaring that the
                  corresponding weight lives in DELIVERED coordinates:
-                 that weight is contracted with the whitened draws
-                 V d^(s) of its product (the same statistic as pullback
-                 onto native draws by Eq. "om-pullback-moments").
+                 that weight is contracted with the WHITENED draws
+                 V d^(s) of its product (the same statistic as pulling
+                 the weight back onto native draws, by
+                 Eq. "om-pullback-moments").
         return_component : True returns (matrix, component), the
                  covariance the draws of all the products describe
                  (`products_component`).
@@ -962,13 +967,13 @@ class NoiseEnsemble:
         for i, (diff, om, V) in enumerate(zip(diffs, omegas, transforms)):
             om = np.asarray(om, float).ravel()
             proj.append(self.difference_draws(diff, transform=V) @ om)
-        C = np.empty((n, n))
+        flux_cov = np.empty((n, n))
         for i in range(n):
             for j in range(i, n):
-                C[i, j] = C[j, i] = float((proj[i] * proj[j]).mean())
+                flux_cov[i, j] = flux_cov[j, i] = float((proj[i] * proj[j]).mean())
         if return_component:
-            return C, self.products_component(diffs)
-        return C
+            return flux_cov, self.products_component(diffs)
+        return flux_cov
 
 
 def draw_ensemble(model: SceneModel, n_mc: int, seed=0, tol=1e-3,
@@ -1008,7 +1013,9 @@ def draw_ensemble(model: SceneModel, n_mc: int, seed=0, tol=1e-3,
     Sec. 5.7 (sec:monte-carlo), Complementary Monte Carlo Noise Propagation.
       model           the frozen fit \widehat f_{\oslash,\lambda,k} =
                         Q_{\oslash,\lambda,k}\rho_\oslash  Eq. 116 (eq:generic-regularized-fit)
-      n_mc            N_{\rm MC}                                Sec. 5.7 (sec:monte-carlo)
+      n_mc            N_{\rm MC}, the number of realizations (the symbol of
+                        Sec. 6.1 (sec:overfitting-certificate); the ensemble of
+                        Sec. 5.7 (sec:monte-carlo))
       tol, maxiter    the draw solves Q_{\oslash,\lambda,k}g    Eq. 122 (eq:solution-map-action)
       component       'physical': \Sigma, \Xi; 'scene-independent': \widetilde\Sigma, \widetilde\Xi
                         Eq. 43 (eq:physical-noise-covariances),
@@ -1090,7 +1097,8 @@ def noise_absorption(model: SceneModel, diff: DifferenceResult,
          summary as ``SceneModel._summary_since``).
 
     For an exposure that did not take part in the fit (reference-only
-    differences, or a non-member) every share is 0: nothing of its
+    differences, or a non-member) the absorbed share, the leverage and
+    leverage_power are 0 and ``left`` is 1: nothing of its
     noise is in the scene.  A scene-only member of the joint fit (its
     adopted template has no valid pixel) has no leverage score:
     ValueError naming the reason.  ~ n_mc joint solves, batched
@@ -1102,14 +1110,14 @@ def noise_absorption(model: SceneModel, diff: DifferenceResult,
       model      the joint fit and its solution map Q_{{\rm J},\lambda,k}
                    Eq. 83 (eq:joint-solution-map)
       diff       science exposure b, being differenced
-      n_mc       N_{\rm MC}                                Eq. 155 (eq:mc-leverage)
+      n_mc       N_{\rm MC}                                Eq. 156 (eq:mc-leverage)
 
       component  'physical': \Xi; 'scene-independent': \widetilde\Xi
                    Eq. 43 (eq:physical-noise-covariances),
                    Eq. 60 (eq:practical-input-covariance-components)
       returns    a dict; its ``leverage`` is the leverage score \mathscr L_b
-                   Eq. 155 (eq:mc-leverage)
-    Formula, Eq. 155 (eq:mc-leverage): \mathscr L_b := \frac{1}{N_{\rm MC}} \sum_{s=1}^{N_{\rm MC}}
+                   Eq. 156 (eq:mc-leverage)
+    Formula, Eq. 156 (eq:mc-leverage): \mathscr L_b := \frac{1}{N_{\rm MC}} \sum_{s=1}^{N_{\rm MC}}
       \frac{1}{N_b} \sum_{\ell=1}^{N_b} \frac{\eta_{\ell s}\,\theta_{\ell s}}{\Xi_{\ell\ell}}
     Differs from the paper: Sec. 6.1 (sec:overfitting-certificate) draws from the exposure's noise
       covariance \Xi; an exposure without a physical map is drawn from its scene-independent
@@ -1128,10 +1136,10 @@ def noise_absorption(model: SceneModel, diff: DifferenceResult,
     valid = np.asarray(_to_host(diff.science_operator.weights), float) > 0
     shape = diff.shape
     b = _science_index(model, diff.science)
-    term = None if b is None else _weighted_science_exposures(model)[b]
-    image = diff.science if term is None else getattr(term, "science", diff.science)
-    w = np.asarray(_to_host(diff.science_operator.weights if term is None
-                            else term.op.weights), float).ravel()
+    member = None if b is None else _weighted_science_exposures(model)[b]
+    image = diff.science if member is None else getattr(member, "science", diff.science)
+    w = np.asarray(_to_host(diff.science_operator.weights if member is None
+                            else member.op.weights), float).ravel()
     # the diagonal covariance Xi of the draws (Sec. 6.1): the image's
     # physical variance map, else (fallback or requested) the
     # scene-independent variance 1/w~ recorded on the image
@@ -1179,8 +1187,8 @@ def noise_absorption(model: SceneModel, diff: DifferenceResult,
         for j in range(mc):
             eta[j] = rng.normal(size=std.size) * std
         # B_b^H M_b eta_s
-        rhs = term.op.adjoint_many(
-            _apply_weighting_many(term, xp.asarray(eta).astype(complex)))
+        rhs = member.op.adjoint_many(
+            _apply_weighting_many(member, xp.asarray(eta).astype(complex)))
         e, _ = model.q_apply_many(rhs, tol=tol, maxiter=maxiter)   # Q_J (...)
         E = xp.zeros((batch, side, side), complex)
         E[:mc] = e[:mc]

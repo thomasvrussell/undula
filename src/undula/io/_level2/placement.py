@@ -29,17 +29,17 @@ logger = logging.getLogger("undula.io.level2")
 SKEW_MAX_DEG = 1.0
 #: ... or whose axis scales differ by more than this fraction (NIRCam:
 #: at most 0.6 %): the 'pixel-grid' orientation and the workflow's radii
-#: in plane pixels assume a near-square, near-orthogonal grid.
+#: in plane units assume a near-square, near-orthogonal grid.
 ASPECT_MAX = 0.02
 
 
 def tile_from_exposure(
-    exp: Level2Exposure, ra, dec, L, orientation="north", pixel_scale=None
+    exp: Level2Exposure, ra, dec, L, orientation="north", plane_scale=None, **kwargs
 ) -> TileDefinition:
-    r"""The shared plane centred on (ra, dec): pixel = the exposure's native
-    pixel and north-up axes by default ('north'). The generic adapter also
-    accepts an explicit 'pixel-grid' orientation. Delivered arrays always
-    retain their native detector grid, independently of the shared plane.
+    r"""The shared plane centred on (ra, dec): plane unit = the exposure's
+    native pixel scale and north-up axes by default ('north'). The generic
+    adapter also accepts an explicit 'pixel-grid' orientation. Delivered arrays
+    always retain their native detector grid, independently of the shared plane.
     East-left parity is required.
 
     Guards: the WCS axes must be (RA, Dec) in that order -- a
@@ -49,11 +49,11 @@ def tile_from_exposure(
     by at most ``ASPECT_MAX`` for the explicit 'pixel-grid' approximation.
     North-up placement uses the exact WCS and does not impose those two
     approximation guards. Axis order, parity, and native scale checks remain.
-    ``pixel_scale`` may only restate the exposure's own scale: another
-    plane pixel would break the workflow's detector-pixel offset arithmetic
-    (distances = cutout pixel offsets x the plane pixel scale); build such
+    ``plane_scale`` may only restate the exposure's own scale: another
+    plane unit would break the workflow's detector-pixel offset arithmetic
+    (distances = cutout pixel offsets x the plane-unit scale); build such
     a tile with `undula.io.tile_definition` directly.  (A fitted flux does
-    not depend on the plane pixel: the kernel is divided by the geometric
+    not depend on the plane unit: the kernel is divided by the geometric
     solid angle of the receiving pixel in steradians.)
 
     Paper
@@ -67,6 +67,14 @@ def tile_from_exposure(
                    its gnomonic projection enters every \Gamma_e
                    Eq. 1 (eq:detector-to-shared)
     """
+    if "pixel_scale" in kwargs:
+        raise TypeError(
+            "tile_from_exposure(..., pixel_scale=...) was renamed to plane_scale=..."
+        )
+    if kwargs:
+        raise TypeError(
+            f"tile_from_exposure() got an unexpected keyword argument {next(iter(kwargs))!r}"
+        )
     if orientation not in {"north", "pixel-grid"}:
         raise ValueError("orientation must be north or pixel-grid")
     w = exp.wcs
@@ -91,18 +99,18 @@ def tile_from_exposure(
         raise ValueError(
             f"exposure pixel grid is skewed by {skew:.3f} deg with axis-scale ratio "
             f"{1 + aspect:.4f} (limits {SKEW_MAX_DEG:g} deg, {ASPECT_MAX:.0%}): the "
-            "'pixel-grid' tile orientation and the plane-pixel arithmetic assume a "
+            "'pixel-grid' tile orientation and the plane-unit arithmetic assume a "
             "near-square, near-orthogonal pixel grid")
-    if pixel_scale is not None and abs(float(pixel_scale) / exp.pixel_scale - 1.0) > 1e-9:
+    if plane_scale is not None and abs(float(plane_scale) / exp.pixel_scale - 1.0) > 1e-9:
         raise ValueError(
-            f"pixel_scale={pixel_scale!r} differs from the exposure's {exp.pixel_scale:.6g} "
-            "arcsec: a different plane pixel breaks the workflow's plane-offset arithmetic "
+            f"plane_scale={plane_scale!r} differs from the exposure's {exp.pixel_scale:.6g} "
+            "arcsec: a different plane unit breaks the workflow's plane-offset arithmetic "
             "(cutout pixel offsets x the plane scale); build such a tile with "
             "undula.io.tile_definition directly")
     logger.info("tile_from_exposure: pixel grid skew %.3f deg, axis-scale ratio %.4f",
                 skew, 1 + aspect)
     pa = float(np.degrees(np.arctan2(cd[0, 1], cd[1, 1]))) if orientation == "pixel-grid" else 0.0
-    return tile_definition((ra, dec), pixel_scale or exp.pixel_scale, int(L), position_angle=pa)
+    return tile_definition((ra, dec), plane_scale or exp.pixel_scale, int(L), position_angle=pa)
 
 
 @dataclass
@@ -116,14 +124,13 @@ class PlacedExposure:
     flat indices into the (sub)array the vectors were taken from.
 
     `reference_exposure` / `science_exposure` build the exposures the fits
-    consume, carrying both covariances of the image: ``noise`` = the
-    scene-independent variance ``var_scene_independent``
-    (Sigma~ / Xi~ of Eq. "practical-input-covariance-components"; it
-    weights the fit) and ``physical_noise`` = the physical variance
-    ``var_phys`` (the diagonal of Sigma / Xi of Eq.
-    "physical-noise-covariances", floored at the scene-independent one by
-    `noise_split`). The variance field names distinguish the
-    physical and fit-weighting covariances.
+    consume, carrying BOTH covariances of the image: ``noise`` = the
+    scene-independent variance ``var_scene_independent`` (Sigma~ / Xi~ of
+    Eq. "practical-input-covariance-components"; it weights the fit) and
+    ``physical_noise`` = the physical variance ``var_phys`` (the diagonal
+    of Sigma / Xi of Eq. "physical-noise-covariances", floored at the
+    scene-independent one by `noise_split`). The variance field names
+    distinguish the physical and fit-weighting covariances.
 
     Paper
     -----
@@ -257,7 +264,7 @@ def _geometric_solid_angle_model(exp, tile, detector_origin):
     If AREA is absent, the actual WCS pixel footprint supplies the solid
     angles.  A lone average PIXAR_SR is never expanded into a spatially
     constant map.  The tile does not enter: the solid angle is a property of
-    the exposure alone.
+    the exposure alone.  Omega_geo,i is Omega_i of Eq. 158 (eq:jwst-response-units).
     """
     offset = np.asarray(detector_origin, float)
     ny, nx = exp.shape
@@ -330,7 +337,7 @@ def place_exposure(
     margin_px : half-side (exposure pixels) of the box searched for the
              flat placement; default large enough to cover the tile at any
              rotation (L, or L x the plane-to-exposure pixel ratio / sqrt 2
-             when the exposure pixel is much finer than the plane pixel).
+             when the exposure pixel is much finer than the plane unit).
              TILE COVERAGE CHECK: if the box, rather than the
              exposure's own edge, cuts pixels that land on the fitted tile
              box, the placement raises instead of silently truncating it.
@@ -365,9 +372,10 @@ def place_exposure(
                    difference image is registered   Sec. 3.1 (sec:operator)
       returns      the pixel vectors on the plane, \bm x_i = \Gamma_e(\bm u_i)
                    Eq. 1 (eq:detector-to-shared)
-    Beyond the paper: ``wcs_position_type`` (no
-      paper equation; it serves the consistency of the PSF's origin with the
-      WCS; the note's Figure 7), ``wcs_offset_vector`` (the same figure) and
+    Beyond Secs. 2-6: ``wcs_position_type`` (no paper equation; it serves
+      the consistency of the PSF's origin with the WCS) and
+      ``wcs_offset_vector`` (both applied in the paper's JWST
+      demonstration, Sec. 8.1 (sec:jwst-reduction)) and
       ``margin_px`` (the placement's search box).
     """
     if var_scene_independent is None or var_phys is None:
@@ -395,29 +403,30 @@ def place_exposure(
     ny, nx = exp.shape
     if wcs_offset_vector is not None:
         detector_offset = np.asarray(_detector_offset(exp), float)
-        physical = (
+        chief_ray = (
             wcs_offset_vector.inverse(np.array([[x, y]]) + detector_offset)[0] - detector_offset
         )
-        x, y = float(physical[0]), float(physical[1])
+        x, y = float(chief_ray[0]), float(chief_ray[1])
     xi, yi = int(round(x)), int(round(y))
     if cutout is not None:
-        S = int(cutout)
-        if S <= 0:
+        side_cutout = int(cutout)
+        if side_cutout <= 0:
             raise ValueError('cutout must have a positive side length')
-        y0, x0 = yi - S // 2, xi - S // 2
-        y1, x1 = y0 + S, x0 + S
+        y0, x0 = yi - side_cutout // 2, xi - side_cutout // 2
+        y1, x1 = y0 + side_cutout, x0 + side_cutout
         if min(y1, ny) <= max(y0, 0) or min(x1, nx) <= max(x0, 0):
             raise ValueError('the science cutout has no overlap with the detector')
     else:
         if margin_px:
-            H = int(margin_px)
+            half_box = int(margin_px)
         else:
-            # the tile's half-diagonal in exposure pixels is (L / sqrt 2) r with
-            # r = plane / exposure pixel scale; L covers it up to r = sqrt 2
-            r = float(tile.pixel_scale) / float(exp.pixel_scale)
-            H = int(tile.L) if r <= np.sqrt(2.0) else int(np.ceil(tile.L * r / np.sqrt(2.0))) + 2
-        y0, y1 = max(yi - H, 0), min(yi + H, ny)
-        x0, x1 = max(xi - H, 0), min(xi + H, nx)
+            # the tile's half-diagonal in exposure pixels is (L / sqrt 2) scale_ratio
+            # with scale_ratio = plane / exposure pixel scale; L covers it up to sqrt 2
+            scale_ratio = float(tile.plane_scale) / float(exp.pixel_scale)
+            half_box = (int(tile.L) if scale_ratio <= np.sqrt(2.0)
+                        else int(np.ceil(tile.L * scale_ratio / np.sqrt(2.0))) + 2)
+        y0, y1 = max(yi - half_box, 0), min(yi + half_box, ny)
+        x0, x1 = max(xi - half_box, 0), min(xi + half_box, nx)
     sl = (slice(y0, y1), slice(x0, x1))
     wsub = _box_wcs(w, x0, x1, y0, y1)
     sx0, sy0 = _detector_offset(exp)
@@ -459,9 +468,9 @@ def place_exposure(
     geom = geom.with_receiver_mask(m)
     img = np.where(m, sel(exp.sci), 0.0)
     # Every fitted pixel keeps its full weight up to the tile seam.
-    vw = np.where(m, sel(var_scene_independent), 1.0)
+    var_si = np.where(m, sel(var_scene_independent), 1.0)
     vp = np.where(m, sel(var_phys), 0.0)
-    # covered fraction of the fitted tile box (plane px^2 per pixel = |det J|)
+    # covered fraction of the fitted tile box (plane units^2 per pixel = |det J|)
     area = abs(float(np.linalg.det(geom.jacobian))) * int(np.count_nonzero(in_tile & on_detector))
     side = float(tile.L)
     coverage = float(min(1.0, area / side**2)) if side > 0 else None
@@ -469,7 +478,7 @@ def place_exposure(
                 100 * (coverage or 0.0), "fitted" if cutout is None else "whole")
     return PlacedExposure(
         img,
-        vw,
+        var_si,
         vp,
         m,
         geom,
@@ -486,11 +495,11 @@ def place_exposure(
     )
 
 
-def _check_box_coverage(wsub, tile, shape, box, full_shape, gutter, *, mapping=None, origin=(0,0)):
+def _check_box_coverage(wsub, tile, shape, box, full_shape, margin, *, mapping=None, origin=(0,0)):
     """Raise when the placement box -- not the exposure's own edge -- cuts
     pixels that land on the fitted tile box (preventing silent truncation): every
     box-edge row / column interior to the exposure array must map outside the
-    kept box [g - 0.5, L - g - 0.5)."""
+    kept box [margin - 0.5, L - margin - 0.5)."""
     ny, nx = shape
     x0, x1, y0, y1 = box
     NX, NY = full_shape
@@ -511,9 +520,9 @@ def _check_box_coverage(wsub, tile, shape, box, full_shape, gutter, *, mapping=N
         px, py = tile.plane_wcs().world_to_pixel(wsub.pixel_to_world(ex, ey))
     else:
         px, py = mapping.forward(np.stack((ex, ey), axis=1) + origin).T
-    g = float(gutter)
-    inside = ((px > g - 0.5) & (px < tile.L - g - 0.5)
-              & (py > g - 0.5) & (py < tile.L - g - 0.5))
+    margin = float(margin)
+    inside = ((px > margin - 0.5) & (px < tile.L - margin - 0.5)
+              & (py > margin - 0.5) & (py < tile.L - margin - 0.5))
     if np.any(inside):
         raise ValueError(
             f"place_exposure: the {nx}x{ny} placement box truncates the tile coverage "

@@ -50,8 +50,8 @@ logger = logging.getLogger("undula.io.level2")
 
 
 def _single_stamp(stamp, oversample, extname):
-    """One stamp and its convention (the convention rule at the head of the
-    ePSF section) from any single-stamp input: a 2-d array, a FITS file (a
+    """One stamp and its convention (the ePSF convention rule in `undula.io._level2.stamps`,
+    block comment 'ePSF models') from any single-stamp input: a 2-d array, a FITS file (a
     calc_psf extension, or a
     psf_grid of ONE fiducial), a photutils ImagePSF-like object, or a one-
     fiducial grid (EPSFGrid, GriddedPSFModel, mapping)."""
@@ -217,8 +217,8 @@ def epsf_transfer_from_stamp(
 class EPSFGrid:
     """A grid of oversampled PSF stamps at fiducial DETECTOR positions (the
     STPSF ``psf_grid`` / photutils GriddedPSFModel content), in UNDULA's
-    stamp convention (see the convention rule at the head of the ePSF
-    section).
+    stamp convention (see the ePSF convention rule in `undula.io._level2.stamps`,
+    block comment 'ePSF models').
 
     stamps : (len(grid_y), len(grid_x), ny, nx), each stamp the ePSF density x
     the cell area, so it sums to the energy it encloses; grid_x / grid_y : the
@@ -226,7 +226,8 @@ class EPSFGrid:
     SCI array orientation); oversample; header : the FITS header or the
     model's meta (NORMALIZ, DETECTOR, FILTER, ...); convention : the storage
     convention the stamps were read from ("stpsf-psf-grid", "photutils",
-    "arrays"); pixel_integrated : True when that convention fixes the stamps
+    "arrays", "stpsf-calc-psf" (raw optics-level stamps, not pixel-integrated),
+    "stpsf-prepared"); pixel_integrated : True when that convention fixes the stamps
     as pixel-integrated ePSFs, None when the caller declares it (arrays);
     storage_scale : the factor the source convention carried and the reader
     divided out (oversample^2 for STPSF psf_grid and photutils, else 1)."""
@@ -274,8 +275,8 @@ def _tensor_grid(cube, xy, source):
 
 
 def read_epsf_grid(source, *, extname=None, oversample=None) -> EPSFGrid:
-    """An `EPSFGrid` in UNDULA's stamp convention from any of the layouts in
-    use (following the convention rule at the head of the ePSF section):
+    """An `EPSFGrid` in UNDULA's stamp convention from any supported layout
+    (see the ePSF convention rules in `undula.io._level2.stamps`):
 
     * an STPSF ``psf_grid`` FITS file: a (N, ny, nx) cube (the HDU carrying
       the ``DET_YX{i}`` keys, or ``extname``) with ``DET_YX{i}`` = "(y, x)"
@@ -283,8 +284,8 @@ def read_epsf_grid(source, *, extname=None, oversample=None) -> EPSFGrid:
       is the fiducial at the k-th position of the (y, x)-sorted DET_YX set
       (y first), NOT the position of DET_YX{k}: the file stores the photutils
       model's sorted data under keys in STPSF's computation order.  This is
-      the pairing used by photutils' webbpsf_reader. It holds for an
-      STPSF 2.1.0 grid and for custom, non-square location lists.
+      the pairing used by webbpsf_reader through photutils 3.0. It holds
+      for an STPSF 2.1.0 grid and for custom, non-square location lists.
       The stamps are pixel-integrated and divided by oversample^2;
     * a photutils ``GriddedPSFModel`` (``data``, ``grid_xypos``,
       ``oversampling``, ``meta``): pixel-integrated, divided by the product of
@@ -637,10 +638,10 @@ def epsf_transfer_from_grid(
         )
     g = _local_optical_grid(read_epsf_grid(grid, extname=extname, oversample=oversample),
                             geometry, detector_offset)
-    S = np.asarray(g.stamps, float)
-    if S.ndim != 4 or not np.all(np.isfinite(S)):
+    stamps_arr = np.asarray(g.stamps, float)
+    if stamps_arr.ndim != 4 or not np.all(np.isfinite(stamps_arr)):
         raise ValueError("ePSF grid must have shape (ny_g,nx_g,ny,nx) with no non-finite samples")
-    if S.shape[:2] == (1, 1):
+    if stamps_arr.shape[:2] == (1, 1):
         raise ValueError("a grid of one fiducial is constant; "
                          "use psf_constant=True or epsf_transfer_from_stamp")
     integrated = _resolve_pixel_integrated(pixel_integrated, g.pixel_integrated,
@@ -648,7 +649,7 @@ def epsf_transfer_from_grid(
     _check_charge_diffusion(charge_diffusion, integrated, "grid")
     detector_sampled = _warn_detector_sampled(g.extname, g.oversample, integrated, "grid")
     stpsf = _stpsf_product(g.header)
-    sums = S.sum(axis=(-2, -1))
+    sums = stamps_arr.sum(axis=(-2, -1))
     _normalization(sums, g.normaliz, stamp_normalization, stamp_sum_max,
                    "grid stamp", stpsf=stpsf is not None)
     input_gauge, gauge_source = _resolve_psf_gauge(psf_gauge, stpsf, "grid")
@@ -664,19 +665,20 @@ def epsf_transfer_from_grid(
             raise ValueError("raw OVERDIST grid must retain supplied detector effects "
                              "and be integrated exactly once")
         from ..stpsf import prepare_stpsf_grid
-        p1 = prepare_stpsf_grid(S, g.grid_x, g.grid_y, g.header)
+        p1 = prepare_stpsf_grid(stamps_arr, g.grid_x, g.grid_y, g.header)
         eff, sampling, physical = p1.stamps, p1.oversample, p1.preparation
     elif wfi:
         if integrated:
             raise ValueError("raw WFI OVERSAMP grid has no pixel window: the WFI recipe "
                              "applies it exactly once")
         from ..stpsf_roman import prepare_stpsf_roman_grid
-        p1 = prepare_stpsf_roman_grid(S, g.grid_x, g.grid_y, g.header,
+        p1 = prepare_stpsf_roman_grid(stamps_arr, g.grid_x, g.grid_y, g.header,
                                       diffusion=_wfi_diffusion(charge_diffusion))
         eff, sampling, physical = p1.stamps, p1.oversample, p1.preparation
     else:
-        eff = S if integrated else np.stack([
-            np.stack([effective_psf(st, sampling, charge_diffusion) for st in row]) for row in S])
+        eff = stamps_arr if integrated else np.stack([
+            np.stack([effective_psf(st, sampling, charge_diffusion) for st in row])
+            for row in stamps_arr])
         if physical is None:
             physical = dict(
                 preparation=("declared integrated grid" if integrated
@@ -712,7 +714,7 @@ def epsf_transfer_from_grid(
     )
     info.update(source=g.source, input_psf_gauge=input_gauge,
         input_psf_gauge_source=gauge_source, stpsf_product=stpsf,
-        stpsf=bool(stpsf or g.normaliz), shape=list(S.shape[-2:]),
+        stpsf=bool(stpsf or g.normaliz), shape=list(stamps_arr.shape[-2:]),
         pixel_integrated_input=bool(integrated), pixel_integrated_declared=pixel_integrated,
         detector_sampled_warning=bool(detector_sampled), stamp_sum=float(sums.mean()),
         stamp_sum_per_fiducial=sums.tolist(), stamp_sum_max=stamp_sum_max,

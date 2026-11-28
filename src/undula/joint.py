@@ -9,8 +9,8 @@ adopted position x-check_{*,b}, and the two dipole images partial_1 K-ring,
 partial_2 K-ring, the partial derivatives of the transient kernel at that
 position.  The three amplitudes A_b^c = (F_b, F_b d_{b,1}, F_b d_{b,2})
 (Eq. "S-extended"; the paper's script A) enter the joint GLS objective
-(Eq. "joint-objective") as free trial amplitudes Phi_b (the paper's
-varPhi), one triple per science exposure, and are profiled out exactly
+(Eq. "joint-objective") as free trial amplitudes varPhi_{script-b}, one
+triple per science exposure, and are profiled out exactly
 by the WEIGHTING OPERATOR (paper: the calligraphic M)
 
     M := Xi~^{-1} - Xi~^{-1} T G^{-1} T^dagger Xi~^{-1},
@@ -25,9 +25,10 @@ and M >= 0 (Eq. "joint-deflation-properties"), so a science exposure
 constrains the scene through every weighted pixel direction EXCEPT the
 K = 3 pixel directions the triplet can explain, and neither the
 transient nor a first-order error of its adopted position can
-contaminate the fit.  The triplet is the only supported template set;
+contaminate the fit.  The triplet is the only supported template set:
 the single-template (K = 1) operator Xi~^{-1} - u u^dagger / gram_11
-is not supported.
+(``nuisance=None``) is not part of the paper's template set and has been
+removed.
 
 Code names (this module and ``undula.photometry``): a
 `WeightedScienceExposure` is one science exposure of the joint fit with
@@ -94,9 +95,10 @@ exist.  The other members are fitted and measured as usual.
 
 The dipole images use the paper's analytic derivatives. Finite
 differences provide an independent check. A fourth PSF-width column
-is not supported.  Convergence: every round of the joint
-fit and every later solve of the `JointSceneModel` is judged by its true
-residual and raises `solve.ConvergenceError` when it misses its
+(``NuisanceSpec(width=True)`` with ``ScienceExposure.width_transfer``,
+which has no paper counterpart) is not supported.  Every round of the
+joint fit and every later solve of the `JointSceneModel` is judged by
+its true residual and raises `solve.ConvergenceError` when it misses its
 tolerance, unless ``SceneFitConfig.allow_unconverged`` (not for a
 solution-map solve at ridge = 0: that one raises whatever the option
 says, naming the existence condition Null(H_J) in Null(B), applied in
@@ -179,7 +181,7 @@ class WeightedScienceExposure:
     its transient flux, flux error, photometric weight and leverage do
     not exist (photometry and the Monte Carlo flux products refuse it).
     Its normal-action methods are its response operator's own
-    (``gram_apply``, ``gram_diag``, ...), so the fit is the one with this
+    (``normal_term_apply``, ``normal_term_diag``, ...), so the fit is the one with this
     exposure passed among the references.  It has no triplet: ``T``,
     ``U``, ``gram``, ``gram_inv`` and ``cU`` are None, ``columns`` is
     empty and ``n_columns`` is 0; ``t`` is the adopted template, zero on
@@ -197,8 +199,8 @@ class WeightedScienceExposure:
     column names, ``x_adopted`` the adopted position.  The K = 1
     quantities ``weighted_template`` (Xi~^{-1} t), ``gram_11``
     (t^H Xi~^{-1} t), ``c`` (B^H Xi~^{-1} t) and their aliases ``u`` / ``J``
-    were removed with the single-template route (reading
-    one raises AttributeError).
+    were removed with the single-template route (reading one raises
+    AttributeError naming its triplet counterpart).
 
     Parameters
     ----------
@@ -210,17 +212,16 @@ class WeightedScienceExposure:
     x_adopted : adopted transient position x-check_{*,b} (the paper's
                x-check_{*,b}) on the shared plane (2,), one per exposure.
     dtype, upsampfac : NUFFT precision and fine-grid factor of the
-               science-side operators; ``fit_joint`` forwards them from
-               ``SceneFitConfig`` (``precision``, ``nufft_upsampfac``), so
-               the joint science side runs at the reference operators'
-               settings (one precision for both constructions, as the
-               demonstrations run them).
+               science-side operators; ``fit_joint`` passes
+               ``dtype='complex128'`` (only double precision is supported)
+               and ``SceneFitConfig.nufft_upsampfac``, the reference
+               operators' settings.
 
     Paper
     -----
     Sec. 4.1 (sec:joint-fit), The Joint Static-Scene Fit and Differencing.
-      science    science exposure b of the fit: S_\ell, B_{\ell\alpha}, \mathring{B}_{\ell\alpha},
-                 \widetilde\Xi Eq. 14 (eq:S)
+      science    science exposure b of the fit: S_\ell, B_{\ell\alpha}, \mathring{B}_{\ell\alpha}
+                 Eq. 14 (eq:S); \widetilde\Xi Eq. 60 (eq:practical-input-covariance-components)
       x_adopted  \check{\bm{x}}_{\star,b} Eq. 15 (eq:joint-adopted-template)
       T, t       T_{\ell c}, the adopted template triplet, and t = T_{\ell 1} = \check{t}_\ell
                  Eq. 17 (eq:joint-tangent-columns)
@@ -274,8 +275,8 @@ class WeightedScienceExposure:
         # masked pixels from the pixel vectors; a zero weight is the same)
         self.weights = self.op.weights
         coeff = xp.asarray(modes.point_source(self.x_adopted))  # vartheta
-        t = self.transient_op.apply(coeff).real            # T_{l1} = t-check
-        self.t = t.astype(complex)
+        t_adopted = self.transient_op.apply(coeff).real    # T_{l1} = t-check
+        self.t = t_adopted.astype(complex)
         # the flux column must see valid pixels: (calligraphic G)_{11} =
         # t^H Xi~^{-1} t > 0, else the flux is not estimable (checked before
         # the conditioning test, which would call this case "degenerate").
@@ -428,7 +429,7 @@ class WeightedScienceExposure:
         return y - coef @ self.U.T
 
     # -- normal-system pieces ---------------------------------------------
-    def gram_apply(self, coeff):
+    def normal_term_apply(self, coeff):
         r"""B(b)^H M(b) B(b) coeff, this exposure's term of the H_J action
         (Eq. "static-matrix-free-action"): forward NUFFT, the weighting
         operator, plain adjoint NUFFT (the weighting sits inside M).
@@ -445,10 +446,17 @@ class WeightedScienceExposure:
                    Eq. 79 (eq:joint-normal-objects))
         """
         if self.scene_only:
-            return self.op.gram_apply(coeff)
+            return self.op.normal_term_apply(coeff)
         return self.op.adjoint(self.apply_weighting_operator(self.op.apply(coeff)))
 
-    def gram_apply_many(self, coeffs):
+    @property
+    def gram_apply(self):
+        raise AttributeError(
+            "WeightedScienceExposure.gram_apply was renamed to "
+            "WeightedScienceExposure.normal_term_apply"
+        )
+
+    def normal_term_apply_many(self, coeffs):
         r"""B^H M B coeffs on a batch of (M, side, side) mode grids.
 
         Paper
@@ -459,30 +467,37 @@ class WeightedScienceExposure:
                    summand of Eq. 120 (eq:static-matrix-free-action)
         """
         if self.scene_only:
-            return self.op.gram_apply_many(coeffs)       # a reference exposure's term
+            return self.op.normal_term_apply_many(coeffs)  # a reference exposure's term
         return self.op.adjoint_many(
             self.apply_weighting_operator_many(self.op.apply_many(coeffs)))
 
+    @property
+    def gram_apply_many(self):
+        raise AttributeError(
+            "WeightedScienceExposure.gram_apply_many was renamed to "
+            "WeightedScienceExposure.normal_term_apply_many"
+        )
+
     # -- async variants (JointNormalOperator overlap) ---------------------
-    # The (term, completion event) protocol of ResponseOperator._run_async,
-    # so a JointNormalOperator can enqueue this exposure's gram term on the
+    # The (part, completion event) protocol of ResponseOperator._run_async,
+    # so a JointNormalOperator can enqueue this exposure's normal term on the
     # science operator's private stream alongside the reference terms and
     # join everything once.
 
-    def _gram_apply_async(self, coeff, watch=True):
-        # ``watch``: whether this term folds the input grid into the
-        # packed-input monitor (one term per normal action does,
+    def _normal_term_apply_async(self, coeff, watch=True):
+        # ``watch``: whether this member folds the input grid into the
+        # packed-input monitor (one member per normal action does,
         # `operators._watch_flags`)
         if self.scene_only:
             # a reference exposure's term, through the operator's own async form
-            return self.op._gram_apply_async(coeff, watch=watch)
+            return self.op._normal_term_apply_async(coeff, watch=watch)
         return self.op._run_async(
             lambda: self.op.adjoint(
                 self.apply_weighting_operator(self.op.apply(coeff, _watch=watch))))
 
-    def _gram_apply_many_async(self, coeffs, watch=True):
+    def _normal_term_apply_many_async(self, coeffs, watch=True):
         if self.scene_only:
-            return self.op._gram_apply_many_async(coeffs, watch=watch)
+            return self.op._normal_term_apply_many_async(coeffs, watch=watch)
         return self.op._run_async(
             lambda: self.op.adjoint_many(
                 self.apply_weighting_operator_many(
@@ -494,7 +509,7 @@ class WeightedScienceExposure:
         operator there (`ResponseOperator.replicate`) with the weighted
         triplet U = Xi~^{-1} T and the inverse Gram matrix of Eq.
         "joint-deflated-precision".  The copy serves the normal action
-        only (``gram_apply`` / ``gram_apply_many``); the exposure itself,
+        only (``normal_term_apply`` / ``normal_term_apply_many``); the exposure itself,
         with its image, templates and right-hand side, stays on its own
         device.  A scene-only member's term is its response operator's
         own B^H Xi~^{-1} B, so its copy is that operator's copy, as for a
@@ -504,10 +519,10 @@ class WeightedScienceExposure:
         xp = self.xp
         op = self.op.replicate(device_id)      # completes the home streams first
         with xp.cuda.Device(int(device_id)):
-            return _ScienceGramTerm(xp, op, xp.asarray(self.U),
-                                    xp.asarray(self.gram_inv))
+            return _ScienceNormalTerm(xp, op, xp.asarray(self.U),
+                                      xp.asarray(self.gram_inv))
 
-    def gram_diag(self):
+    def normal_term_diag(self):
         r"""Exact diagonal of B^H M B, this exposure's term of the Jacobi
         preconditioner diag(H_{J,lam}) of Sec. 5.3 (the paper names the
         preconditioner; the expanded form below is ours):
@@ -523,7 +538,7 @@ class WeightedScienceExposure:
                    Jacobi preconditioner \operatorname{diag}(H_{{\rm J},\lambda}) named there
         """
         if self.scene_only:
-            return self.op.gram_diag()
+            return self.op.normal_term_diag()
         xp = self.xp
         d = xp.zeros(self.cU.shape[1:], dtype=float)
         K = self.cU.shape[0]
@@ -531,7 +546,14 @@ class WeightedScienceExposure:
             for j in range(K):
                 d = d + (self.gram_inv[i, j]
                          * xp.conj(self.cU[i]) * self.cU[j]).real
-        return self.op.gram_diag() - d
+        return self.op.normal_term_diag() - d
+
+    @property
+    def gram_diag(self):
+        raise AttributeError(
+            "WeightedScienceExposure.gram_diag was renamed to "
+            "WeightedScienceExposure.normal_term_diag"
+        )
 
     def profiled_weight(self):
         r"""The "template weight": the flux row of the triplet-profiled
@@ -545,9 +567,10 @@ class WeightedScienceExposure:
         (Eq. "flux-weight-calibration") but is NOT the
         covariance-optimal weight at finite (lam, k); its variance must
         be quoted as omega^H Delta_J omega (``measure_flux`` does so),
-        never as 1 / (gram^{-1})_11.  Served by
-        ``measure_flux(weight="template")``.  A scene-only member has no
-        such weight: ValueError.
+        never as (gram^{-1})_11, its variance under Xi~ alone.  Served by
+        ``measure_flux(weight="template")``.  (The single-template K = 1
+        form u / gram_11 is not supported.)
+        A scene-only member has no such weight: ValueError.
 
         Paper
         -----
@@ -617,7 +640,7 @@ class WeightedScienceExposure:
         return np.asarray(_to_host(self.t.real)).reshape(self.shape)
 
 
-class _ScienceGramTerm:
+class _ScienceNormalTerm:
     """A fitted science exposure's term B^H M B of the H_J action on
     another CUDA device (`WeightedScienceExposure.replicate`): the copied
     response operator and the two arrays the weighting operator M of Eq.
@@ -634,10 +657,10 @@ class _ScienceGramTerm:
 
     apply_weighting_operator = WeightedScienceExposure.apply_weighting_operator
     apply_weighting_operator_many = WeightedScienceExposure.apply_weighting_operator_many
-    gram_apply = WeightedScienceExposure.gram_apply
-    gram_apply_many = WeightedScienceExposure.gram_apply_many
-    _gram_apply_async = WeightedScienceExposure._gram_apply_async
-    _gram_apply_many_async = WeightedScienceExposure._gram_apply_many_async
+    normal_term_apply = WeightedScienceExposure.normal_term_apply
+    normal_term_apply_many = WeightedScienceExposure.normal_term_apply_many
+    _normal_term_apply_async = WeightedScienceExposure._normal_term_apply_async
+    _normal_term_apply_many_async = WeightedScienceExposure._normal_term_apply_many_async
 
 
 class JointNormalOperator:
@@ -656,13 +679,13 @@ class JointNormalOperator:
                       H of the references Eq. 28 (eq:gls-normal-equation)
       weighted_science_exposures
                       one `WeightedScienceExposure` per fitted exposure
-                      \mathcal{b} \in \mathcal{B}, with its \mathcal{M}(\mathcal{b})
+                      \mathscr b \in \mathcal{B}, with its \mathcal{M}(\mathscr b)
                       Eq. 74 (eq:joint-deflated-precision)
     Formula, Eq. 79 (eq:joint-normal-objects):
       (H_{\rm J})_{\alpha\beta}:=H_{\alpha\beta}
-        +\sum_{\mathcal{b}\in\mathcal B}B_{\ell\alpha}^*\mathcal M^{\ell m}B_{m\beta},
+        +\sum_{\mathscr b\in\mathcal B}B_{\ell\alpha}^*\mathcal M^{\ell m}B_{m\beta},
       (\rho_{\rm J})_\alpha:=\rho_\alpha
-        +\sum_{\mathcal{b}\in\mathcal B}B_{\ell\alpha}^*\mathcal M^{\ell m}S_m
+        +\sum_{\mathscr b\in\mathcal B}B_{\ell\alpha}^*\mathcal M^{\ell m}S_m
     """
 
     def __init__(self, reference_normal, weighted_science_exposures):
@@ -722,15 +745,15 @@ class JointNormalOperator:
                    Eq. 120 (eq:static-matrix-free-action)
         Formula, Eq. 120 (eq:static-matrix-free-action):
           (H_{\rm J})_{\alpha\beta}h^\beta=H_{\alpha\beta}h^\beta
-            +\sum_{\mathcal{b}\in\mathcal B}B_{\ell\alpha}^*(\mathcal{b})\,
-            \mathcal M^{\ell m}(\mathcal{b})\bigl[B_{m\beta}(\mathcal{b})h^\beta\bigr]
+            +\sum_{\mathscr b\in\mathcal B}B_{\ell\alpha}^*(\mathscr b)\,
+            \mathcal M^{\ell m}(\mathscr b)\bigl[B_{m\beta}(\mathscr b)h^\beta\bigr]
         """
         if self._split is not None:
             return self._split.apply(coeff)
         if self.xp is np and hasattr(self.reference, "operators"):
-            # CPU: one worker thread per term (`operators.cpu_action_threads`),
+            # CPU: one worker thread per member (`operators.cpu_action_threads`),
             # summed in the serial order
-            parts = _cpu_map(lambda term: term.gram_apply(coeff),
+            parts = _cpu_map(lambda member: member.normal_term_apply(coeff),
                              list(self.reference.operators)
                              + list(self.weighted_science_exposures))
             out = parts[0]
@@ -738,21 +761,21 @@ class JointNormalOperator:
                 out = out + part
             return out
         if hasattr(self.reference, "operators"):
-            # every term is enqueued on its operator's private stream
+            # every member is enqueued on its operator's private stream
             # before any join; the caller stream then joins all events
             # and accumulates the results in serial order, adding each reference
             # first, then each science exposure, from left to right.
-            terms = list(self.reference.operators) + list(self.weighted_science_exposures)
-            pairs = [term._gram_apply_async(coeff, watch=w)
-                     for term, w in zip(terms, self._watch())]
+            members = list(self.reference.operators) + list(self.weighted_science_exposures)
+            pairs = [member._normal_term_apply_async(coeff, watch=w)
+                     for member, w in zip(members, self._watch())]
             self.reference._join(pairs)
             out = pairs[0][0]
-            for term, _ in pairs[1:]:
-                out = out + term
+            for part, _ in pairs[1:]:
+                out = out + part
             return out
         out = self.reference.apply(coeff)
         for exposure in self.weighted_science_exposures:
-            out = out + exposure.gram_apply(coeff)
+            out = out + exposure.normal_term_apply(coeff)
         return out
 
     def apply_ridged(self, coeff, lam: float):
@@ -784,7 +807,7 @@ class JointNormalOperator:
         if self._split is not None:
             return self._split.apply(coeffs, many=True)
         if self.xp is np and hasattr(self.reference, "operators"):
-            parts = _cpu_map(lambda term: term.gram_apply_many(coeffs),
+            parts = _cpu_map(lambda member: member.normal_term_apply_many(coeffs),
                              list(self.reference.operators)
                              + list(self.weighted_science_exposures))
             out = parts[0]
@@ -792,17 +815,17 @@ class JointNormalOperator:
                 out = out + part
             return out
         if hasattr(self.reference, "operators"):
-            terms = list(self.reference.operators) + list(self.weighted_science_exposures)
-            pairs = [term._gram_apply_many_async(coeffs, watch=w)
-                     for term, w in zip(terms, self._watch())]
+            members = list(self.reference.operators) + list(self.weighted_science_exposures)
+            pairs = [member._normal_term_apply_many_async(coeffs, watch=w)
+                     for member, w in zip(members, self._watch())]
             self.reference._join(pairs)
             out = pairs[0][0]
-            for term, _ in pairs[1:]:
-                out = out + term
+            for part, _ in pairs[1:]:
+                out = out + part
             return out
         out = self.reference.apply_many(coeffs)
         for exposure in self.weighted_science_exposures:
-            out = out + exposure.gram_apply_many(coeffs)
+            out = out + exposure.normal_term_apply_many(coeffs)
         return out
 
     def apply_ridged_many(self, coeffs, lam: float):
@@ -832,8 +855,8 @@ class JointNormalOperator:
         Formula, Eq. 121 (eq:matfree-rhs):
           \rho_\alpha=A_{i\alpha}^*(\widetilde\Sigma^{-1})^{ij}R_j,
           (\rho_{\rm J})_\alpha=\rho_\alpha
-            +\sum\nolimits_{\mathcal{b}\in\mathcal B}B_{\ell\alpha}^*(\mathcal{b})\,
-            \mathcal M^{\ell m}(\mathcal{b})\,S_m(\mathcal{b})
+            +\sum\nolimits_{\mathscr b\in\mathcal B}B_{\ell\alpha}^*(\mathscr b)\,
+            \mathcal M^{\ell m}(\mathscr b)\,S_m(\mathscr b)
         """
         out = self.reference.rhs(reference_images)
         for exposure in self.weighted_science_exposures:
@@ -854,7 +877,7 @@ class JointNormalOperator:
         """
         d = self.reference.diag()
         for exposure in self.weighted_science_exposures:
-            d = d + exposure.gram_diag()
+            d = d + exposure.normal_term_diag()
         # exactly symmetric under k -> -k when every term is packed
         # (`operators.real_structure_diagonal`: the packed solves then stay
         # exactly Hermitian)
@@ -884,9 +907,10 @@ class JointSceneModel(SceneModel):
     ``point_source_residual`` act with H_J in
     place of H (``q_apply`` is the joint solution map Q_{J,lam,k}, Table 1
     action S6); the regularization reading of Sec. 3.6 then carries over
-    with the eigenbasis of H_J (Sec. 4.5).  The bias cap of Sec. 6.3
-    applies with the joint residual response C_J and V_J-bullet;
-    ``residual_vs_separation`` shows the curve near the transient.
+    with the eigenbasis of H_J (Sec. 4.5).  This package's bias-cap
+    diagnostic (beyond the paper) applies with the joint residual response
+    C_J and V_J-bullet; ``residual_vs_separation`` shows the curve near the
+    transient.
     Every solve is checked and recorded as on a `SceneModel`
     (``solve_records``).
 
@@ -895,9 +919,9 @@ class JointSceneModel(SceneModel):
     Sec. 4.1 (sec:joint-fit), The Joint Static-Scene Fit and Differencing; computed as in
       Sec. 5.3 (sec:matfree), Static-Scene Fit (\oslash = J).
       coefficients  \widehat{f}_{{\rm J},\lambda,k}^{\,\alpha} Eq. 83 (eq:joint-solution-map)
-      sciences      the fitted science exposures \mathcal{b} \in \mathcal{B} Eq. 19 (eq:S-extended)
+      sciences      the fitted science exposures \mathscr b \in \mathcal{B} Eq. 19 (eq:S-extended)
       weighted_science_exposures
-                    each with its weighting operator \mathcal{M}(\mathcal{b})
+                    each with its weighting operator \mathcal{M}(\mathscr b)
                     Eq. 74 (eq:joint-deflated-precision)
       positions     \check{\bm{x}}_{\star,b}, one per fitted exposure
                     Eq. 15 (eq:joint-adopted-template)
@@ -929,7 +953,7 @@ class JointSceneModel(SceneModel):
         self.sciences = list(sciences)
         self.science_exposures = tuple(sciences)
         self.weighted_science_exposures = list(weighted_science_exposures)
-        # private and read-only: `DifferenceResult.fitted_position` reads it
+        # private and read-only: `DifferenceResult.x_adopted` reads it
         self.positions = np.array(positions, dtype=float)
         self.positions.setflags(write=False)
 
@@ -1018,7 +1042,7 @@ def fit_joint(modes: ModeSet, references: list[ReferenceExposure],
 
     Parameters
     ----------
-    modes      : ModeSet of the analysis tile.
+    modes      : ModeSet of the tile.
     references : list of ReferenceExposure (transient-free).
     sciences   : list of ScienceExposure; each carries a transient
                  term at the adopted position.
@@ -1054,9 +1078,11 @@ def fit_joint(modes: ModeSet, references: list[ReferenceExposure],
     Sec. 4.1 (sec:joint-fit), The Joint Static-Scene Fit and Differencing (the regularized choice);
       computed as in Sec. 5.3 (sec:matfree), Static-Scene Fit.
       modes       the retained mode set \mathcal{F}_L Eq. 9 (eq:modelist)
-      references  the reference exposures: R_i, A_{i\alpha}, \widetilde\Sigma Eq. 13 (eq:R-finite)
-      sciences    the science exposures \mathcal{b} \in \mathcal{B} of the fit: S_\ell,
-                  B_{\ell\alpha}, \widetilde\Xi Eq. 19 (eq:S-extended)
+      references  the reference exposures: R_i, A_{i\alpha} Eq. 13 (eq:R-finite);
+                  \widetilde\Sigma Eq. 27 (eq:gls-objective)
+      sciences    the science exposures \mathscr b \in \mathcal{B} of the fit: S_\ell,
+                  B_{\ell\alpha} Eq. 19 (eq:S-extended); \widetilde\Xi
+                  Eq. 60 (eq:practical-input-covariance-components)
       positions   \check{\bm{x}}_{\star,b}, one per exposure or one shared
                   Eq. 15 (eq:joint-adopted-template)
       config      ridge (\lambda, relative to the mean band diagonal of H_{\rm J})
@@ -1074,9 +1100,9 @@ def fit_joint(modes: ModeSet, references: list[ReferenceExposure],
         =(\rho_{\rm J})_\alpha
         +\lambda\delta_{\alpha\beta}\widehat f_{{\rm J},\lambda,\iota-1}^{\,\beta},
         \quad \iota=1,\ldots,k
-    Beyond the paper: the relative ridge (on diag H_J; `absolute_ridge`) and the stopping rule
-      (see `solve.ridged_solve`): the paper names the CG method but no
-      tolerance.
+    Beyond Secs. 2-6, which take \lambda as an absolute scalar: the relative ridge (on
+      diag H_J; `absolute_ridge`), the convention of the paper's demonstration sections; the
+      stopping rule (see `solve.ridged_solve`): Secs. 2-6 name the CG method but no tolerance.
     """
     config = SceneFitConfig() if config is None else config
     if config.precision != 'double' or config.diagnostic_precision != 'double':
@@ -1121,7 +1147,7 @@ def fit_joint(modes: ModeSet, references: list[ReferenceExposure],
                 len(ref_ops), n_sci, len(scene_only), modes.n_band, lam,
                 config.refine,
                 next((m.columns for m in weighted if not m.scene_only), []))
-    f, infos = ridged_solve(
+    f_hat, infos = ridged_solve(
         joint.apply, rho, lam, precond=jacobi_precond(diag, lam, xp=xp),
         refine=config.refine, tol=config.tol, maxiter=config.maxiter, xp=xp,
         label="joint fit", on_round=_round_check(config))
@@ -1129,7 +1155,7 @@ def fit_joint(modes: ModeSet, references: list[ReferenceExposure],
                 "res %.2e)", time.time() - t0,
                 "+".join(str(i.iterations) for i in infos),
                 infos[-1].true_residual)
-    model = JointSceneModel(modes, _to_host(f), joint, lam, diag, config,
+    model = JointSceneModel(modes, _to_host(f_hat), joint, lam, diag, config,
                             infos, xp, sciences, weighted, pos,
                             references=references)
     return model

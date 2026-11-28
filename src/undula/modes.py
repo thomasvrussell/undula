@@ -2,7 +2,7 @@
 
 Implements the finite scene representation of the paper (Sec. 2.2):
 sources restricted to an L x L tile are represented on the discrete
-frequencies nu_k = k/L, |nu_k| <= cutoff (the retained response band), with
+frequencies nu_k = k/L, |nu_k| <= nu_c (the retained Fourier-mode set F_L), with
 k integer.  A scene is stored as a complex (side, side) coefficient grid
 with side = 2 kmax + 1, kmax = floor(cutoff * L), in k-order
 -kmax..kmax per axis; entries outside the circular band are identically
@@ -23,7 +23,7 @@ Conventions (shared by every module downstream):
 
 The full complex grid is kept (no rfft half-plane): Hermitian symmetry
 of every physical quantity then emerges automatically from the symmetric
-mode set and real-valued data (also for a two-stage ``VaryingTransfer``,
+mode set and real-valued data (including a two-stage ``VaryingTransfer``,
 whose thinned mode subset is closed under nu -> -nu). The representation
 does not impose this symmetry explicitly.
 """
@@ -45,10 +45,12 @@ ring to floating point."""
 
 @dataclass(frozen=True)
 class ModeSet:
-    r"""Retained Fourier modes of one analysis tile.
+    r"""Retained Fourier modes of one tile.
 
-    L      -- tile side in native science pixels (the analysis plane unit).
-    cutoff -- retained response cutoff nu_c in cycles per analysis-plane unit;
+    L      -- tile side in native science pixels (the shared plane unit).
+    cutoff -- the common cutoff spatial frequency nu_c (cycles per shared-plane
+              unit), chosen to bound the Fourier support of all transported
+              effective response kernels K_i, K_l and K-ring_l (Sec. 2.2);
               may exceed 0.5 (undersampled detectors), in which case
               side = 2 kmax+1 > L
               and plane-grid synthesis must fold with accumulation
@@ -62,7 +64,8 @@ class ModeSet:
     Sec. 2.2 (sec:finite-scene), A finite-dimensional Fourier representation.
       L            the side L of the fundamental tile \mathcal T_L
                    Sec. 2.2 (sec:finite-scene)
-      cutoff       the retained response cutoff \nu_c   Eq. 9 (eq:modelist)
+      cutoff       the common cutoff spatial frequency \nu_c
+                   Sec. 2.2 (sec:finite-scene), Eq. 9 (eq:modelist)
       band         \mathcal F_L on the storage grid   Eq. 9 (eq:modelist)
       n_band       M = |\mathcal F_L|   Eq. 9 (eq:modelist)
       point_source \vartheta^\alpha(\bm x)   Eq. 10 (eq:scenespace)
@@ -166,9 +169,10 @@ class ModeSet:
         zero outside -- exactly the paper's Eq. "scenespace" (the paper
         writes this vector vartheta, not delta, which it reserves for
         the Kronecker and Dirac deltas).  Rendering this
-        grid through a (transient) response operator gives the unit
-        TOTAL FLUX template t (its pixel sum is ~1 for a normalized
-        response), so measured fluxes read in source counts.
+        grid through a (transient) response operator gives the unit-flux
+        template t_l = K-ring_l(x) of Eq. 14 (eq:S).  Its units follow the
+        geometry's unit conversion: on a real WCS a fitted amplitude is a
+        flux density (MJy for an image in MJy/sr; see `undula.geometry`).
 
         Paper
         -----

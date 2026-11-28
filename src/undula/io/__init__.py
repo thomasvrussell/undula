@@ -3,7 +3,7 @@
 The NIRCam OVERDIST stamp and the Roman/WFI OVERSAMP stamp each have their
 recipe (the space-telescope note's Figure 8): request the stamp, form the
 no-pixel effective PSF, apply the pixel window once.  The source position
-stays at the exact centre of every array.  The WCS offset vector (Figure 7) is
+stays at the exact centre of every array.  The WCS offset vector (the note's Figure 7) is
 measured separately, on the stamps of the WCS reference stars' spectral
 shape, and turns the exposure's geometry into the reference chief-ray
 projection that all spectral families share; it moves no array.

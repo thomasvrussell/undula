@@ -1,4 +1,4 @@
-"""UNDULA: scene-blind unbiased difference imaging on native detector pixels.
+r"""UNDULA: scene-blind unbiased difference imaging on native detector pixels.
 
 UNDULA implements the estimator of Hu et al. (2026), "Unbiased Difference
 Imaging for Undersampled Space-Based Observations": a static scene,
@@ -42,34 +42,43 @@ Reading order (each module's docstring states the equations it implements):
     detection.py   -- complete-response scores at arbitrary trial positions
     difference.py  -- rendering onto the science exposure; the difference
     photometry.py  -- difference covariances (Sec. 5.4), covariance-aware
-                      flux and zeta (Sec. 3.4), the computable weight of
-                      Sec. 5.6
+                      flux and zeta (Secs. 3.4 and 4.3), the computable
+                      weight of Sec. 5.6
     mc.py          -- Monte Carlo noise propagation (Sec. 5.7) and the
                       leverage score (Sec. 6.1)
     whitening.py   -- the local-stationary whitening of Sec. 5.5 (the
-                      adopted V-bullet), built deterministically from
-                      exact covariance columns, its
-                      check (Sec. 6.2), the identity V = I of the
-                      workflow's second mode, and the detection imagery
-                      (beyond the paper); the ensemble-measured estimator
-                      is used only for validation
+                      adopted V-bullet), built DETERMINISTICALLY from
+                      exact covariance columns, its check (Sec. 6.2), and
+                      the identity V = I of the workflow's second mode;
+                      ensemble estimates are used only for validation
     exact_whitening.py -- the exact whitening of Secs. 3.5 and 4.4 (full-frame
                       Lanczos + dense stamps): certification baselines
     diagnostics.py -- the flux bias of the delivered difference at the
-                      fitted scene (beyond the paper) and the static-scene
-                      fit's operators at explicitly fixed settings
+                      fitted scene and its noise (beyond the paper), the
+                      static-scene fit's operators at explicitly fixed
+                      settings, and an opt-in Fourier-tail check of the
+                      transported responses
     oracle.py      -- dense reference implementations (for tests)
-    io/            -- optional adapters (FITS / astropy WCS / gridded ePSF);
+    io/            -- calibrated level-2 images, the NIRCam / WFI STPSF
+                      recipes, effective-PSF storage and native
+                      source-position fitting (io/position.py);
                       io/level2.py reads calibrated level-2 products
                       (its pieces are in io/_level2/)
+    preparation.py -- the effective PSF at its source positions and the
+                      WCS offset vector (space-telescope note notation,
+                      not the paper's)
     workflow.py    -- the end-to-end level-2 flow: the computational flow
-                      of Section 5 (sec:computation; companion note
-                      action_flow, Parts II / III) at the JWST
-                      test-bed settings; its pieces are in _workflow/
+                      of Section 5 (sec:computation); its pieces are in
+                      _workflow/
+    policy.py      -- the shared production policy record (fixed production
+                      operating settings)
 
-`import undula` loads only NumPy among the dependencies. GPU support
-requires the optional CuPy and cuFINUFFT packages. Astropy and GalSim
-are imported only where needed.
+Paper blocks write the paper's bullet accent as ``X^\bullet`` and its
+fitted-exposure label as ``\mathscr b``.
+
+`import undula` stays light: subpackages import numpy only; GPU (cupy,
+cufinufft) is an optional extra, and astropy (installed with GalSim) and
+GalSim are imported lazily where used.
 """
 
 __version__ = "0.5.2"
@@ -107,7 +116,7 @@ from .response import (
     GriddedEPSFTransfer,
     VaryingTransfer,
     consistent_transfer,
-    exact_profile_factor,
+    exact_centered_transfer,
     first_moment,
     windowed_centroid,
 )
@@ -115,12 +124,12 @@ from .solve import ConvergenceError
 from .whitening import (
     SCIENCE_SIDE_TRANSFORMATIONS,
     IdentityTransform,
-    LocalCovariance,
     WhiteningTransform,
+    WindowKernels,
     WindowTiling,
+    delivered_difference,
     kernel_spectrum,
-    probe_local_covariance,
-    whitened_image,
+    sample_window_kernels,
     whitening_check,
     whitening_residual,
     window_tiling,
@@ -140,7 +149,7 @@ __all__ = [
     "DifferenceResult",
     "ExposureGeometry",
     "JointSceneModel",
-    "LocalCovariance",
+    "WindowKernels",
     "ModeSet",
     "NoiseEnsemble",
     "PhotometryResult",
@@ -157,11 +166,11 @@ __all__ = [
     "fit_joint",
     "fit_reference",
     "measure_flux",
-    "probe_local_covariance",
+    "sample_window_kernels",
     "WhiteningTransform",
     "WindowTiling",
     "window_tiling",
-    "whitened_image",
+    "delivered_difference",
     "whitening_check",
     "background_whitening_check",
     "whitening_residual",
@@ -176,7 +185,7 @@ __all__ = [
     "__version__",
     "build_scene_fit_operators", "fitted_scene_bias", "fitted_scene_bias_noise",
     "AffineMapping", "DistortedMapping", "WCSMapping",
-    "EPSFTransfer", "GriddedEPSFTransfer", "consistent_transfer", "exact_profile_factor",
+    "EPSFTransfer", "GriddedEPSFTransfer", "consistent_transfer", "exact_centered_transfer",
     "windowed_centroid", "first_moment",
     "IdentityTransform", "SCIENCE_SIDE_TRANSFORMATIONS",
     "WeightedScienceExposure", "physical_retention",
@@ -192,3 +201,19 @@ from .preparation import (
 
 __all__ += ["PreparedResponse", "WCSOffsetVector",
             "prepare_response", "measure_wcs_offset_vector"]
+
+_RENAMED = {
+    "whitened_image": "delivered_difference",
+    "LocalCovariance": "WindowKernels",
+    "probe_local_covariance": "sample_window_kernels",
+    "exact_profile_factor": "exact_centered_transfer",
+}
+
+
+def __getattr__(name):
+    if name in _RENAMED:
+        raise AttributeError(
+            f"module 'undula' has no attribute {name!r}: "
+            f"{name} was renamed to {_RENAMED[name]}"
+        )
+    raise AttributeError(f"module 'undula' has no attribute {name!r}")

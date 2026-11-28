@@ -1,14 +1,20 @@
 """Units and the product files (`undula.io.level2`).
 
-The shared-plane pixel solid angle, the conversion to Jy and AB magnitudes,
-and the writing and reading of the products and the summary.
+The solid angle of the shared-plane coordinate unit, the conversion to Jy and AB
+magnitudes, and the writing and reading of the products and the summary.
 
 A fitted point-source amplitude on a real WCS is a flux density: the kernel
 of a surface-brightness image is divided by the geometric solid angle of the
 receiving pixel in steradians (the space-telescope note's Figure 8,
 kappa_i(r) = e_r(u_i - r) / Omega_geo,i), so that pixel value = flux density
-x kernel (Figure 5).  For an image in MJy/sr the amplitude is in MJy.  It
-does not depend on the tile's pixel.
+x kernel (the note's Figure 5).  For an image in MJy/sr the amplitude is in MJy.  It
+does not depend on the shared-plane coordinate unit.
+
+Paper: Sec. 8.1 (sec:jwst-reduction), Eq. 158 (eq:jwst-response-units) writes
+this conversion with q_i = Omega_i / Omega_0 and F_nu = 1e6 Omega_0 a Jy;
+UNDULA uses the equivalent per-steradian form named there, so its amplitude
+equals Omega_0 a and flux_to_jy multiplies by 1e6 only; plane_unit_sr(tile)
+is Omega_0.
 """
 
 from __future__ import annotations
@@ -24,9 +30,9 @@ from ..adapters import TileDefinition
 logger = logging.getLogger("undula.io.level2")
 
 
-def plane_pixel_sr(tile: TileDefinition) -> float:
-    """Nominal shared-plane pixel solid angle, with the exact arcsec-to-radian factor."""
-    return (float(tile.pixel_scale) * np.pi / (180.0 * 3600.0)) ** 2
+def plane_unit_sr(tile: TileDefinition) -> float:
+    """Nominal shared-plane coordinate-unit solid angle, with the exact arcsec-to-radian factor."""
+    return (float(tile.plane_scale) * np.pi / (180.0 * 3600.0)) ** 2
 
 
 def flux_to_jy(flux, bunit="MJy/sr") -> float:
@@ -145,3 +151,11 @@ def _json_default(o):
     if isinstance(o, np.ndarray):
         return o.tolist()
     raise TypeError(f"not JSON serializable: {type(o)}")
+
+
+def __getattr__(name):
+    if name == "plane_pixel_sr":
+        raise AttributeError(
+            "plane_pixel_sr was renamed to plane_unit_sr (shared-plane coordinate-unit solid angle)"
+        )
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

@@ -230,12 +230,12 @@ class _Output:
                 self.written.append(name)
             self.artifacts.append(f"{name}.fits")
 
-    def put_kernels(self, acf, V):
+    def put_kernels(self, kernels, V):
         """Publish the actual frozen whitening kernels and their provenance."""
-        if self.out_dir is None or "whitening_kernels" not in self.select or acf is None:
+        if self.out_dir is None or "whitening_kernels" not in self.select or kernels is None:
             return
         with self.step("write_whitening_kernels"):
-            path = _save_whitening_kernels(Path(self.out_dir) / "whitening_kernels.npz", acf, V)
+            path = _save_whitening_kernels(Path(self.out_dir) / "whitening_kernels.npz", kernels, V)
             self.written.append("whitening_kernels")
             self.artifacts.append(Path(path).name)
             self.summary.setdefault("products_info", {})["whitening_kernels"] = Path(path).name
@@ -336,27 +336,28 @@ class _Output:
             self._stack.pop()
 
 
-def _save_whitening_kernels(path, acf, V):
-    """The frozen kernels behind V-bullet as npz: enough to rebuild
-    the `WhiteningTransform` (`load_whitening_kernels`), with the range
-    metadata (`LocalCovariance.range_arrays`)."""
-    probes = acf.probes or []
+def _save_whitening_kernels(path, kernels, V):
+    """The frozen kernels behind V-bullet as npz: enough to rebuild the
+    `WhiteningTransform` (`load_whitening_kernels`), including the
+    correlation-range arrays (`WindowKernels.range_arrays`)."""
+    probes = kernels.probes or []
     flat = np.array([[i, int(p[0]), int(p[1])] for i, ps in enumerate(probes) for p in ps],
                     int).reshape(-1, 3)
     with atomic_path(path) as temporary:
         with open(temporary, "wb") as handle:
-            np.savez(handle, kernels=acf.kernels, corrected_kernels=acf.corrected_kernels,
-                     zero_lag_increase=acf.zero_lag_increase, raw_spectrum_min=acf.raw_spectrum_min,
-                     threshold=acf.threshold, origins=np.asarray(acf.origins),
-                     sizes=np.asarray(acf.sizes), shape=np.asarray(acf.shape),
-                     window=int(acf.window), stride=int(acf.stride),
-                     xi_c=int(acf.xi_c), pad=int(acf.pad),
+            np.savez(handle, kernels=kernels.kernels, corrected_kernels=kernels.corrected_kernels,
+                     zero_lag_increase=kernels.zero_lag_increase,
+                     raw_spectrum_min=kernels.raw_spectrum_min,
+                     threshold=kernels.threshold, origins=np.asarray(kernels.origins),
+                     sizes=np.asarray(kernels.sizes), shape=np.asarray(kernels.shape),
+                     window=int(kernels.window), stride=int(kernels.stride),
+                     xi_c=int(kernels.xi_c), pad=int(kernels.pad),
                      valid=np.asarray(V.valid, bool),
-                     counts=(acf.counts if acf.counts is not None else np.zeros(0)),
-                     supplied_lags=acf.supplied_lags, probes=flat,
-                     component=str(acf.component), source=str(acf.source),
-                     space=str(getattr(acf, "space", "native")),
-                     xi_c_source=str(getattr(acf, "xi_c_source", "")),
-                     xi_c_fraction=float(getattr(acf, "xi_c_fraction", np.nan) or np.nan),
-                     **acf.range_arrays())
+                     counts=(kernels.counts if kernels.counts is not None else np.zeros(0)),
+                     supplied_lags=kernels.supplied_lags, probes=flat,
+                     component=str(kernels.component), source=str(kernels.source),
+                     space=str(getattr(kernels, "space", "native")),
+                     xi_c_source=str(getattr(kernels, "xi_c_source", "")),
+                     xi_c_fraction=float(getattr(kernels, "xi_c_fraction", np.nan) or np.nan),
+                     **kernels.range_arrays())
     return path

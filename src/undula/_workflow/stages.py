@@ -2,9 +2,10 @@
 
 From the native difference on (`_flow_after_fit`): the science-side
 transformation V and the delivered difference, the detection scores, the
-whitening check (mode 1), the static-scene bias, the photometry, the
-fitted-scene bias noise, the Monte Carlo, the leverage score and the bias
-cap, with the products and records they write; the native products, FITS
+whitening check (mode 1), a fitted-scene diagnostic of the static-scene bias,
+the photometry, the fitted-scene bias noise, the Monte Carlo, the leverage
+score and the optional bias cap (beyond the paper), with the products and
+records they write; the native products, FITS
 header and fit record of a run; and `load_whitening_kernels`, which rebuilds
 the frozen V from its product.  These steps look their helpers up in this
 module, so a test that replaces one of them patches this module
@@ -35,7 +36,7 @@ from ..reference import transform_name
 from ..whitening import (
     IdentityTransform,
     WhiteningTransform,
-    probe_local_covariance,
+    sample_window_kernels,
 )
 from .configuration import _IDENTITY, _IDENTITY_CHECK_NOTE, _IDENTITY_WHITENING_NOTE
 from .loading import _local_sample_positions, _plane_distance, _reference_cutout
@@ -49,39 +50,40 @@ def _probe(cfg, diff):
     """The window kernels of V-bullet (Sec. 5.5): W1 / W2 covariance columns,
     with the correlation range xi_c inferred from C unless given and a
     warning if the beyond-range share exceeds the configured limit."""
-    return probe_local_covariance(diff, window=cfg.window, n_probe=cfg.n_probe,
-                           tol=min(cfg.covariance_tol, cfg.xi_c_fraction / 10),
-                           maxiter=cfg.covariance_maxiter, xi_c=cfg.xi_c,
-                           xi_c_fraction=cfg.xi_c_fraction, window_min=cfg.window_min,
-                           beyond_range_share_max=cfg.beyond_range_share_max,
-                           max_reprobes=cfg.max_reprobes,
-                           batch_probes=cfg.probe_batching,
-                           xi_c_leakage=cfg.xi_c_leakage,
-                           probe_spacing_ratio=cfg.probe_spacing_ratio)
+    return sample_window_kernels(diff, window=cfg.window, n_probe=cfg.n_probe,
+                                 tol=min(cfg.covariance_tol, cfg.xi_c_fraction / 10),
+                                 maxiter=cfg.covariance_maxiter, xi_c=cfg.xi_c,
+                                 xi_c_fraction=cfg.xi_c_fraction, window_min=cfg.window_min,
+                                 beyond_range_share_max=cfg.beyond_range_share_max,
+                                 max_reprobes=cfg.max_reprobes,
+                                 batch_probes=cfg.probe_batching,
+                                 xi_c_leakage=cfg.xi_c_leakage,
+                                 probe_spacing_ratio=cfg.probe_spacing_ratio,
+                                 transient_exclusion_radius=cfg.transient_exclusion_radius)
 
 
-def _whitening_record(acf, V):
-    """The layout and correlation range of the frozen kernels:
-    the range record of `LocalCovariance.range_record` (xi_c, how
-    it was set, the probing rounds, per window the range the columns read,
-    the share beyond xi_c and the lag counts), the window layout and the
+def _whitening_record(kernels, V):
+    """The layout and correlation range of the frozen kernels: the range
+    record of `WindowKernels.range_record` (xi_c, how it was set, the probing
+    rounds, per window the range the columns read, the share beyond xi_c and
+    the lag counts), the window layout and the
     zero-lag correction."""
-    rep = acf.correction_summary()
+    rep = kernels.correction_summary()
     rel = np.asarray(rep["relative_increase"], float)
     rec = dict(transform_name=transform_name(V))
-    rec.update(acf.range_record())
+    rec.update(kernels.range_record())
     rec.update(
-        windows=int(len(acf.origins)),
-        window=int(acf.window),
-        stride=int(acf.stride),
-        pad=int(getattr(acf, "pad", 0)),
-        layout=dict(shape=[int(s) for s in acf.shape],
-                    origins=np.asarray(acf.origins).tolist(),
-                    sizes=np.asarray(acf.sizes).tolist()),
-        probes=int(sum(len(p) for p in acf.probes)) if acf.probes is not None else None,
+        windows=int(len(kernels.origins)),
+        window=int(kernels.window),
+        stride=int(kernels.stride),
+        pad=int(getattr(kernels, "pad", 0)),
+        layout=dict(shape=[int(s) for s in kernels.shape],
+                    origins=np.asarray(kernels.origins).tolist(),
+                    sizes=np.asarray(kernels.sizes).tolist()),
+        probes=int(sum(len(p) for p in kernels.probes)) if kernels.probes is not None else None,
         zero_lag_increase_windows=int(rep["n_corrected"]),
         zero_lag_increase_max_relative=float(np.max(rel)) if rel.size else 0.0,
-        raw_spectrum_min=float(np.min(acf.raw_spectrum_min)),
+        raw_spectrum_min=float(np.min(kernels.raw_spectrum_min)),
     )
     return rec
 
@@ -141,14 +143,14 @@ def _background_whitening_step(cfg, diff, delivered, valid, center):
     return record, selected
 
 
-def _whitening_check_step(cfg, diff, V, acf, x_check):
+def _whitening_check_step(cfg, diff, V, kernels, x_check):
     """The Sec. 6.2 check (Eq. "wc-whitening-error") at the
     deterministic pixel sample of `whitening.whitening_check` (mode 1)."""
-    from .. import whitening as la
+    from .. import whitening
 
     model = diff.model
     mark, t0 = _mark(model), time.time()
-    res = la.whitening_check(diff, V, acf, x_adopted=x_check,
+    res = whitening.whitening_check(diff, V, kernels, x_adopted=x_check,
                              n_per_class=cfg.whitening_check_per_class,
                              tol=cfg.covariance_tol, maxiter=cfg.covariance_maxiter)
     out = {k: res[k] for k in ("pixels", "classes", "variance_departure", "max_offdiagonal",
@@ -217,7 +219,7 @@ def _unmeasurable_photometry_row(diff, xq, x_first, tile, zval, conversion_note,
     reason = "scene-only-member"
     row = dict(
         x0=[float(xq[0]), float(xq[1])],
-        offset_from_x0_mas=float(np.hypot(*(xq - x_first))) * tile.pixel_scale * 1000,
+        offset_from_x0_mas=float(np.hypot(*(xq - x_first))) * tile.plane_scale * 1000,
         flux=None, flux_unit=flux_unit, flux_jy=None, mag=None, fluxerr=None, fluxerr_jy=None,
         flux_conversion_note=conversion_note,
         flux_measurable=False, flux_unmeasurable_reason=note,
@@ -246,12 +248,19 @@ def _photometry_rows(cfg, diff, S, tile, V, delivered_flat, positions, bias_flat
     support-confined weight of the adopted template triplet through V (Eqs.
     "photometric-columns", "local-weight"), the flux (Eq. "computable-flux"),
     its physical variance by one covariance action (Eq.
-    "computable-flux-variance"; ``variance_component`` records the covariance
-    the action reports), and the fitted-scene bias omega .
-    difference_bias (Eq. "computable-flux-bias" with f-hat for f, matching
+    "computable-flux-variance"; ``variance_component`` is the covariance the
+    action reports), and the fitted-scene bias diagnostic omega .
+    difference_bias (Eq. "computable-flux-bias" evaluated with f-hat in place
+    of f, beyond the paper; does not measure the true bias; matches
     `diagnostics.fitted_scene_bias`).  ``positions``
     are (name, position, detection-map value or None) triples; the value is
     written as ``zmap_value`` when detection is requested in either mode.
+
+    ``snr`` is the observed S/N, flux / fluxerr: the measured flux of Eq. 152
+    (eq:computable-flux) over the square root of Eq. 154
+    (eq:computable-flux-variance), as the paper's JWST section quotes it.  The
+    S/N of Eq. 155 (eq:computable-snr) takes the true flux F_b; it equals
+    F_b / fluxerr.
 
     The row's convergence flag covers the fit, difference, weight, propagated
     variance and reported fitted-scene bias. Each prerequisite also has its own
@@ -313,7 +322,7 @@ def _photometry_rows(cfg, diff, S, tile, V, delivered_flat, positions, bias_flat
         f_jy = flux_to_jy(flux, cfg.bunit) if convertible else None
         row = dict(
             x0=[float(xq[0]), float(xq[1])],
-            offset_from_x0_mas=float(np.hypot(*(xq - x_first))) * tile.pixel_scale * 1000,
+            offset_from_x0_mas=float(np.hypot(*(xq - x_first))) * tile.plane_scale * 1000,
             flux=flux,
             flux_unit=flux_unit,
             flux_jy=f_jy,
@@ -405,34 +414,35 @@ def _deliver_and_measure(cfg, diff, S, tile, x_adopted, valid, shape, *, x_check
     transformation V (mode 1: the frozen V-bullet, kernels from W1 / W2
     covariance columns with xi_c inferred; mode 2: V = I), the delivered
     difference V D, the requested detection scores and (mode 1) whitening check,
-    the static-scene bias component of the delivered difference
-    (``difference_bias``), and the photometry at the adopted position (and,
-    for a reference-only fit, at the detection-map peak).  One frozen map serves every
-    product; it is returned under ``transform`` for the
-    Monte Carlo and the bias cap.  Each product is handed to ``out`` as soon
-    as it is complete."""
+    the fitted-scene diagnostic of the static-scene bias of the delivered
+    difference (``difference_bias``, evaluated with f-hat in place of f; does
+    not measure the true bias), and the photometry at the adopted position (and,
+    for a reference-only fit, at the detection-map peak).  One frozen map serves
+    every product; it is returned under ``transform`` for the Monte Carlo and
+    the optional bias cap (beyond the paper).  Each product is handed to
+    ``out`` as soon as it is complete."""
     out = _Output(cfg) if out is None else out
     ny, nx = shape
     D = np.asarray(diff.difference, float)
     model = diff.model
     steps = out.steps
-    res = dict(products={}, summary={}, transform=None, acf=None, weights={}, steps=steps)
+    res = dict(products={}, summary={}, transform=None, kernels=None, weights={}, steps=steps)
     identity = cfg.science_side_transformation == _IDENTITY
-    # -- the science-side transformation V: one frozen map for every product
+    # -- the science-side transformation V: ONE frozen map
     if identity:
-        V, acf = IdentityTransform(valid=S.mask, shape=shape), None
+        V, kernels = IdentityTransform(valid=S.mask, shape=shape), None
         rec = dict(transform_name=transform_name(V), skipped=True,
                    note=_IDENTITY_WHITENING_NOTE)
     else:
         with out.step("whitening"):
             mark, t0 = _mark(model), time.time()
-            acf = _probe(cfg, diff)
-            V = WhiteningTransform(acf, valid=S.mask)
+            kernels = _probe(cfg, diff)
+            V = WhiteningTransform(kernels, valid=S.mask)
             steps.setdefault("whitening", {}).update(_solve_summary(model, mark, t0))
-            rec = _whitening_record(acf, V)
+            rec = _whitening_record(kernels, V)
             rec["seconds"] = steps["whitening"]["seconds"]
-        out.put_kernels(acf, V)
-    res["transform"], res["acf"] = V, acf
+        out.put_kernels(kernels, V)
+    res["transform"], res["kernels"] = V, kernels
     out.summary["whitening"] = rec
     # -- the delivered difference V D|_I (Eq. "delivered-difference"); a COPY for the
     # product, which is NaN-masked, while the photometry contracts delivered_flat itself
@@ -510,7 +520,7 @@ def _deliver_and_measure(cfg, diff, S, tile, x_adopted, valid, shape, *, x_check
             if "whitened_background_std" in out.select:
                 rec["whitened_background_std"] = background["clipped_std"]
         if detection is not None:
-            radii = np.linalg.norm(detection.positions - x_cat, axis=1) * tile.pixel_scale
+            radii = np.linalg.norm(detection.positions - x_cat, axis=1) * tile.plane_scale
             selection = detection.valid & (radii > 1.0) & (radii < 2.5)
             if np.any(selection):
                 _, _, zstd = sigma_clipped_stats(detection.scores[selection], sigma=3.0,
@@ -520,7 +530,7 @@ def _deliver_and_measure(cfg, diff, S, tile, x_adopted, valid, shape, *, x_check
         # -- the Sec. 6.2 check --------------------------------------------------
         if cfg.whitening_check or "covariance_residual" in out.select:
             with out.step("whitening_check"):
-                check, resid_cube = _whitening_check_step(cfg, diff, V, acf, x_check)
+                check, resid_cube = _whitening_check_step(cfg, diff, V, kernels, x_check)
             steps.setdefault("whitening_check", {}).update(_step_record(check))
             if resid_cube is not None:
                 cube = np.asarray(resid_cube, float)
@@ -532,9 +542,10 @@ def _deliver_and_measure(cfg, diff, S, tile, x_adopted, valid, shape, *, x_check
             rec['background_check'] = dict(skipped=True, note=_IDENTITY_CHECK_NOTE)
     if check is not None:
         rec["check"] = check
-    # -- difference_bias: mu(f-hat) = V B (delta - P) f-hat (Eq.
-    # "difference-conditional-mean" / "joint-difference-mean" with the adopted V, f-hat
-    # for f): the residual filter (lam H_lam^{-1})^(k+1) = delta - P, rendered (R3),
+    # -- difference_bias: mu(f-hat) = V B (delta - P) f-hat, a fitted-scene
+    # diagnostic of Eq. "difference-conditional-mean" / "joint-difference-mean"
+    # with the adopted V and f-hat in place of f (does not measure the true bias):
+    # the residual filter (lam H_lam^{-1})^(k+1) = delta - P, rendered (R3),
     # restricted to the valid pixels, then one application of V (W3 / W4; V = I in mode 2)
     bias_flat = None
     with out.step("difference_bias"):
@@ -558,25 +569,25 @@ def _deliver_and_measure(cfg, diff, S, tile, x_adopted, valid, shape, *, x_check
     # borrowing the score of its nearest display pixel.
     x0 = np.asarray(x_adopted, float)
     positions = [("x0", x0, None)]
-    radius_px = None
+    peak_radius = None
     if detection is not None:
         with out.step("detection_positions"):
             adopted_score = score_positions(diff, x0, transform=V, covariance="physical",
                                              tol=cfg.covariance_tol, maxiter=cfg.covariance_maxiter)
             z0 = float(adopted_score.scores[0]) if adopted_score.valid[0] else None
             positions = [("x0", x0, z0)]
-            radius_px = (float(cfg.peak_radius_arcsec) / tile.pixel_scale
-                         if cfg.peak_radius_arcsec is not None else float(cfg.peak_radius_px))
+            peak_radius = (float(cfg.peak_radius_arcsec) / tile.plane_scale
+                           if cfg.peak_radius_arcsec is not None else float(cfg.peak_radius_px))
             x_cat = np.array([tile.L / 2.0, tile.L / 2.0])
             distances = np.linalg.norm(detection.positions - x_cat, axis=1)
-            near = detection.valid & (distances <= radius_px)
+            near = detection.valid & (distances <= peak_radius)
             if near.any():
                 # Brightening and fading are equally meaningful signed residuals.
                 candidates = np.flatnonzero(near)
                 index = candidates[np.argmax(np.abs(detection.scores[candidates]))]
                 peak = dict(position=detection.positions[index].tolist(),
                             detector_position=detection.detector_positions[index].tolist(),
-                            score=float(detection.scores[index]), radius_plane_pixels=radius_px,
+                            score=float(detection.scores[index]), radius_plane_pixels=peak_radius,
                             selection="largest-absolute-score-within-catalogue-radius")
                 if diff.weighted_science_exposure is None:
                     positions.append(("zmap_peak", detection.positions[index], peak["score"]))
@@ -655,8 +666,8 @@ def _deliver_and_measure(cfg, diff, S, tile, x_adopted, valid, shape, *, x_check
         photometry_covariance_actions=int(sum(r["covariance_actions"] for r in rows.values())),
         bias_seconds=steps["difference_bias"]["seconds"],
     )
-    if radius_px is not None:
-        rec["peak_radius_px"] = radius_px
+    if peak_radius is not None:
+        rec["peak_radius_px"] = peak_radius
     res["summary"].update(whitening=rec, photometry=rows)
     out.checkpoint("delivered_measurements")
     return res
@@ -751,11 +762,11 @@ def _local_disk_sample_positions(cfg, diff, x_adopted):
 
 
 def _monte_carlo_step(cfg, model, diff, V, weights, shape, valid, *, x_adopted=None):
-    """The Monte Carlo of Sec. 5.7: complete noise draws
-    from the physical covariances on the images, the variance map of
-    the delivered difference and the flux variance of each production
-    weight through V, beside the exact one; every product records the
-    covariance its own draws describe."""
+    """The Monte Carlo of Sec. 5.7: complete noise draws from the physical
+    covariances on the images, the variance map of the delivered difference
+    and the flux variance of each production weight through V, beside the
+    exact one (Table 1 P5 / P6); every product records the covariance its
+    own draws describe."""
     n_mc = int(cfg.n_mc)
     if (n_mc <= 0 or V is None
             or "delivered_difference_variance_mc" not in cfg.products):
@@ -775,11 +786,11 @@ def _monte_carlo_step(cfg, model, diff, V, weights, shape, valid, *, x_adopted=N
     region = dict(scope='full-frame', shape=list(shape), origin_xy=[0, 0],
                   propagation_domain='all reference and science images; full scene',
                   science_noise='drawn explicitly, including reference-only construction')
-    flux, flux_component = {}, {}
+    flux_var, flux_component = {}, {}
     for key, w in weights.items():
         var_mc, _, comp = ens.flux_variance(diff, positions=w["position"], omega=w["omega"],
                                             transform=V, return_component=True)
-        flux[key] = float(np.ravel(var_mc)[0])
+        flux_var[key] = float(np.ravel(var_mc)[0])
         flux_component[key] = comp
     rel = math.sqrt(2.0 / n_mc)
     out = dict(n_mc=n_mc, seed=int(cfg.mc_seed), tol=float(cfg.resolved_mc_tol),
@@ -791,7 +802,7 @@ def _monte_carlo_step(cfg, model, diff, V, weights, shape, valid, *, x_adopted=N
                variance_map_median=(float(np.nanmedian(vmap))
                                     if np.isfinite(vmap).any() else None),
                variance_map_region=region,
-               flux_variance=flux, flux_variance_component=flux_component)
+               flux_variance=flux_var, flux_variance_component=flux_component)
     out.update(_solve_summary(model, mark, t0))
     return out, vmap
 
@@ -817,9 +828,9 @@ def _leverage_step(cfg, model, diff):
 
 
 def _bias_cap_step(cfg, model, diff, V, x_adopted, *, out=None):
-    """The bias cap of Sec. 6.3 (Eq. "psc-definition" with the adopted V over
-    the tile sweep, kept to the positions the science exposure covers):
-    the frozen V-bullet in mode 1, V = I in
+    """This package's bias-cap diagnostic (beyond the paper: the point-source
+    residual ratio over the tile sweep, restricted to the positions the
+    science exposure covers): the frozen V-bullet in mode 1, V = I in
     mode 2 (labelled so), and, beside it, the local sub-pixel sample of the
     same ratio around the adopted position.
 
@@ -845,7 +856,10 @@ def _bias_cap_step(cfg, model, diff, V, x_adopted, *, out=None):
                      response_norms=convergence['response_norms'], transform_name=name,
                      requested_tol=float(cfg.resolved_tol), maxiter=int(cfg.maxiter),
                      batch_size=convergence['batch_size'],
-                     definition='sample of the ratio of Eq. psc-definition with the adopted V',
+                     definition=(
+                         'sample of the point-source residual ratio with the adopted V '
+                         '(beyond the paper)'
+                     ),
                      note='local sampled maximum, not a tile-wide universal bias cap')
         local.update(_solve_summary(model, mark, t0))
         return None, local
@@ -854,9 +868,11 @@ def _bias_cap_step(cfg, model, diff, V, x_adopted, *, out=None):
         maxiter=cfg.maxiter, return_convergence=True)
     cap, x_worst, positions, ratios = sweep[:4]
     name = getattr(sweep, "transform_name", None) or transform_name(V)
-    definition = ("Eq. psc-definition with V = I (science_side_transformation='identity'; "
-                  "Sec. 6.3)" if name == _IDENTITY else
-                  "Eq. psc-definition with the frozen V-bullet (Sec. 6.3)")
+    definition = ("point-source residual sweep maximum with V = I "
+                  "(science_side_transformation='identity'; beyond the paper)"
+                  if name == _IDENTITY else
+                  "point-source residual sweep maximum with the frozen V-bullet "
+                  "(beyond the paper)")
     region = getattr(sweep, "region", None)
     n_field = getattr(sweep, "n_field", None)
     rec = dict(definition=definition, transform_name=name,
@@ -894,7 +910,10 @@ def _bias_cap_step(cfg, model, diff, V, x_adopted, *, out=None):
                  n_sub=n_sub, spacing_px=spacing, transform_name=name,
                  response_norms=local_convergence["response_norms"],
                  requested_tol=float(cfg.resolved_tol), maxiter=int(cfg.maxiter),
-                 note="a local sample of the ratio of Eq. psc-definition, not the bias cap")
+                 note=(
+                     "a local sample of the point-source residual ratio (beyond the paper), "
+                     "not the tile-wide bias cap"
+                 ))
     local.update(_solve_summary(model, mark, t0))
     return rec, local
 
@@ -974,8 +993,8 @@ def _save_detection_coordinates(out, detection):
 
 def load_whitening_kernels(path):
     r"""Rebuild the frozen `WhiteningTransform` V-bullet from a
-    ``whitening_kernels.npz`` product, with its range metadata
-    (`LocalCovariance.range_kwargs`; older files may omit range fields).
+    ``whitening_kernels.npz`` product, including its correlation-range data
+    (`WindowKernels.range_kwargs`, absent in older files).
 
     Paper
     -----
@@ -985,12 +1004,12 @@ def load_whitening_kernels(path):
                   Eqs. 143 (eq:sampled-kernel), 144 (eq:corrected-kernel)
       returns     the frozen \mathcal V^\bullet_{\oslash}      Eq. 142 (eq:adopted-whitening-action)
     """
-    from .. import whitening as la
+    from .. import whitening
 
     z = np.load(path, allow_pickle=False)
     shape = tuple(int(s) for s in z["shape"])
     window, xi_c, stride = int(z["window"]), int(z["xi_c"]), int(z["stride"])
-    tiling = la.window_tiling(shape, window, xi_c, stride=stride)
+    tiling = whitening.window_tiling(shape, window, xi_c, stride=stride)
     if not (np.array_equal(np.asarray(tiling.origins), z["origins"])
             and np.array_equal(np.asarray(tiling.sizes), z["sizes"])):
         raise ValueError("the stored window layout does not match window_tiling(shape, "
@@ -999,14 +1018,15 @@ def load_whitening_kernels(path):
     for i, r, c in np.asarray(z["probes"]).reshape(-1, 3):
         probes[int(i)].append((int(r), int(c)))
     frac = float(z["xi_c_fraction"])
-    acf = la.LocalCovariance(str(z["component"]), tiling, z["kernels"], source=str(z["source"]),
-                      space=str(z["space"]), probes=probes,
-                      counts=(z["counts"] if z["counts"].size else None),
-                      supplied_lags=z["supplied_lags"],
-                      xi_c_source=(str(z["xi_c_source"]) or "given"),
-                      xi_c_fraction=(frac if np.isfinite(frac) else None),
-                      **la.LocalCovariance.range_kwargs(z))
-    return WhiteningTransform(acf, valid=z["valid"])
+    kernels = whitening.WindowKernels(
+        str(z["component"]), tiling, z["kernels"], source=str(z["source"]),
+        space=str(z["space"]), probes=probes,
+        counts=(z["counts"] if z["counts"].size else None),
+        supplied_lags=z["supplied_lags"],
+        xi_c_source=(str(z["xi_c_source"]) or "given"),
+        xi_c_fraction=(frac if np.isfinite(frac) else None),
+        **whitening.WindowKernels.range_kwargs(z))
+    return WhiteningTransform(kernels, valid=z["valid"])
 
 
 def _weight_product(weights, shape, valid):
@@ -1030,8 +1050,8 @@ def _common_products_and_stats(cfg, diff, S, tile, valid, shape):
     ny, nx = shape
     D = np.asarray(diff.difference, float)
     Dn = np.where(valid, D, np.nan)
-    Rn = np.where(valid, np.asarray(diff.rendered, float), np.nan)
-    rr = _plane_distance(S, shape, tile, np.array([tile.L / 2.0, tile.L / 2.0])) * tile.pixel_scale
+    rendered_nan = np.where(valid, np.asarray(diff.rendered, float), np.nan)
+    rr = _plane_distance(S, shape, tile, np.array([tile.L / 2.0, tile.L / 2.0])) * tile.plane_scale
     core = valid & (rr <= 0.5)
     bg = valid & (rr > 1.0) & (rr < 2.5)
     err_p = np.sqrt(np.where(valid, S.var_phys.reshape(ny, nx), np.nan))
@@ -1045,7 +1065,7 @@ def _common_products_and_stats(cfg, diff, S, tile, valid, shape):
         rms_sci_noise_bg=rms(err_p[bg]),
         rms_diff_core=rms(Dn[core]),
         rms_sci_noise_core=rms(err_p[core]),
-        rms_model_core=rms(Rn[core]),
+        rms_model_core=rms(rendered_nan[core]),
         median_diff_bg=(float(np.nanmedian(Dn[bg])) if np.isfinite(Dn[bg]).any() else None),
     )
     stats["propagated_bg"] = (
@@ -1054,7 +1074,7 @@ def _common_products_and_stats(cfg, diff, S, tile, valid, shape):
         else None)
     products = {
         "science": np.where(valid, S.image.reshape(ny, nx), np.nan),
-        "scene_model": Rn,
+        "scene_model": rendered_nan,
         "native_difference": Dn,
         "mask": valid.astype(np.int16),
         "science_variance_scene_independent": np.where(
@@ -1180,8 +1200,15 @@ def _flow_after_fit(cfg, model, diff, S, tile, valid, shape, x_adopted, *, joint
             w["steps"].setdefault("leverage", {}).update(_step_record(lev))
             extra["leverage"] = lev
             out.summary["leverage"] = lev
-    with out.step("bias_cap"):
-        cap, local = _bias_cap_step(cfg, model, diff, V, x_adopted, out=out)
+    cap = local = None
+    if cfg.bias_cap and V is not None:
+        with out.step("bias_cap"):
+            cap, local = _bias_cap_step(cfg, model, diff, V, x_adopted, out=out)
+    else:
+        w["steps"]["bias_cap"] = dict(
+            status="skipped",
+            reason="bias_cap=False" if not cfg.bias_cap else "no-transform",
+        )
     if cap is not None:
         extra["bias_cap"] = cap
         w["steps"].setdefault("bias_cap", {}).update(_step_record(cap))

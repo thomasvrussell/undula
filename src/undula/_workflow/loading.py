@@ -74,10 +74,10 @@ def _load(cfg: WorkflowConfig, spec: ExposureSpec, tile, cutout, kind):
     exp = l2.read_level2(spec.path)
     mask = l2.valid_mask(exp, dq_flags=cfg.dq_flags, extra=spec.extra_mask)
     noise_info = {"domain": "full valid native image before cutout"}
-    vw, vp, ok = l2.noise_split(exp, mask, policy=cfg.noise_policy, info=noise_info)
+    var_si, vp, ok = l2.noise_split(exp, mask, policy=cfg.noise_policy, info=noise_info)
     # The type of eta of this exposure's WCS: the exposure's own, else the run's.
     eta_type = spec.wcs_position_type or cfg.wcs_position_type
-    placed = l2.place_exposure(exp, tile, ok, vw, vp, cutout=cutout,
+    placed = l2.place_exposure(exp, tile, ok, var_si, vp, cutout=cutout,
                                wcs_position_type=eta_type)
     # The reference chief-ray projection S = W o H (the note's Figure 7). For
     # a chief-ray WCS it is the WCS itself; for a centroid type the WCS offset
@@ -104,7 +104,7 @@ def _load(cfg: WorkflowConfig, spec: ExposureSpec, tile, cutout, kind):
     wcs_effective_psf = None
     if projection_info["applied"]:
         wcs_effective_psf = corrected.wcs_effective_psf
-        placed = l2.place_exposure(exp, tile, ok, vw, vp, cutout=cutout,
+        placed = l2.place_exposure(exp, tile, ok, var_si, vp, cutout=cutout,
             wcs_position_type=eta_type,
             wcs_offset_vector=corrected.mapping.wcs_offset_vector)
         if not (spec.epsf_grid is spec.wcs_epsf_grid or
@@ -168,11 +168,11 @@ def _packed_records(model, diff=None, where="workflow"):
     ref_normal = getattr(normal, "reference", normal)
     for i, op in enumerate(getattr(ref_normal, "operators", None) or []):
         ops[f"reference[{i}]"] = op
-    for i, term in enumerate(getattr(model, "weighted_science_exposures",
-                                    None) or []):
-        ops[f"science[{i}]"] = term.op
-        if term.transient_op is not term.op:
-            ops[f"transient[{i}]"] = term.transient_op
+    for i, member in enumerate(getattr(model, "weighted_science_exposures",
+                                      None) or []):
+        ops[f"science[{i}]"] = member.op
+        if member.transient_op is not member.op:
+            ops[f"transient[{i}]"] = member.transient_op
     # copies of the normal action's terms on other devices (gpu_devices)
     replicas = getattr(normal, "replica_operators", None)
     for name, op in (replicas() if callable(replicas) else []):
@@ -280,7 +280,8 @@ def _local_sample_positions(cfg, x_adopted):
     """Sub-pixel phase grid around the adopted position (this package's
     rule): n_sub = ceil(2 nu_c) + 1 phases per axis at offsets i / n_sub,
     spacing below the resolution bound 1 / (2 nu_c).  A LOCAL sample of
-    the ratio of Eq. "psc-definition", not the bias cap."""
+    the point-source residual ratio (beyond the paper), not the tile-wide
+    bias cap."""
     n_sub = int(math.ceil(2.0 * float(cfg.cutoff))) + 1
     offs = np.arange(n_sub) / float(n_sub)
     pos = np.array([np.asarray(x_adopted, float) + [dx, dy]

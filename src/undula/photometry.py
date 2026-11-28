@@ -8,7 +8,7 @@ Photometry therefore weights with the pseudoinverse of the difference
 covariance.  The paper's estimator (Eqs. "flux-estimator" and
 "flux-weight"; joint construction Eqs. "joint-flux-estimator" and
 "joint-flux-weight") is built on the ADOPTED TEMPLATE TRIPLET T_{lc},
-c = 1, 2, 3 = [t, dt/dx, dt/dy] (Eq. "joint-tangent-columns"),
+c = 1, 2, 3 = [t-check, d_1 K-ring, d_2 K-ring] at x-check (Eq. "joint-tangent-columns"),
 transformed to script-T_{pc} = V T_{lc} (Eq.
 "transformed-transient-template"):
 
@@ -29,8 +29,10 @@ blind to the two positional dipoles.  The
 conditional mean carries the flux-estimate bias script-B_b(f) =
 Re[omega^H mu(f)] of Eq. "flux-bias" (joint: Eq. "joint-flux-bias"),
 which vanishes when the difference is unbiased; ``undula.diagnostics``
-evaluates it with the fitted scene.  Without a transformation (V = I)
-tau = t and script-T = T.  Every weight of this module is built on the adopted
+evaluates a fitted-scene diagnostic of Eq. "computable-flux-bias" (with
+f-hat in place of f, beyond the paper; does not measure the true bias).
+Without a transformation (V = I)
+script-T = T.  Every weight of this module is built on the adopted
 template triplet, the only template set of the package: Eq. "flux-weight"
 for the reference-only construction and Eq. "joint-flux-weight" for a
 joint member, with or without a prescribed transformation V.  The K = 1
@@ -70,8 +72,8 @@ every image carries its physical map, and NaN, with a logged message
 naming the images without one, otherwise; the information
 `transformed_weight` returns for that weight follows the same rule.
 With a prescribed transformation V the flux is omega . (V D) and its
-variance the P5 / P6 chain of Table 1:
-no weight is pulled back onto the native difference.
+variance the P5 / P6 chain of Table 1: no weight is pulled back onto the
+native difference.
 
 The covariance values are the paper's two explicit names, "physical" and
 "scene-independent".  Only `measure_flux` is the public
@@ -164,8 +166,10 @@ Products:
   weight retention at candidate positions. weight="optimal" solves the
   calibrated triplet covariance system; weight="template" uses the
   science-noise triplet prescription. The computed weight is in result.weights;
-* physical_retention -- compare any actual calibrated production weight with
-  the full valid-domain science-only baseline, with failure reasons;
+* physical_retention -- the S/N retention factor of an actual calibrated
+  weight against the full valid-domain science-only baseline (Eq.
+  "snr-retention"; for the weight of Sec. 5.6, the factor stated after Eq.
+  "computable-snr"), with failure reasons;
 * `transformed_weight` -- the frozen triplet weight in the output space
   of a general prescribed V (app:optimal-photometry), as three arrays;
 * `PhysicalDifferenceCovariance`, `support_weight`, `delivered_variance`
@@ -175,9 +179,12 @@ Products:
   support-confined CG columns and calibrated weight (Eqs.
   "photometric-columns", "local-weight", "adopted-weight-calibration")
   and the exact variance of Eq. "computable-flux-variance".  The flux
-  of Eq. "computable-flux" (omega-bullet^H D-bullet) and the
-  flux-estimate bias of Eq. "computable-flux-bias" (with the fitted
-  scene f-hat for f) are taken in ``undula.workflow``;
+  of Eq. "computable-flux" (omega-bullet^H D-bullet) and a fitted-scene
+  diagnostic of Eq. "computable-flux-bias" (evaluated with f-hat in place
+  of f, beyond the paper; does not measure the true bias) are taken in
+  ``undula.workflow``;
+The S/N of Eq. "computable-snr", F_b / Var^{1/2}, needs the true flux and
+is not formed here; its retention factor is `physical_retention`.
 Detection is provided by undula.detection, using the complete frozen
 difference response and each candidate's propagated score variance.
 
@@ -219,11 +226,11 @@ __all__ = ["PhotometryResult", "SceneIndependentDifferenceCovariance",
 
 #: Whether callers batch covariance right-hand sides through
 #: ``apply_many`` (True) or apply the covariance column by column
-#: (False, the default).  Batching runs every right-hand side in
-#: lockstep to the slowest column's iteration count, which can cost
-#: more total inner solves than single-column calls, so the multi-impulse
-#: probe sums of `probe_local_covariance` are preferred.  Set
-#: ``UNDULA_COVARIANCE_BATCH=1`` to opt back in.
+#: (False, the default).  Lockstep inner solves run every column to the
+#: slowest one's iteration count, which can make batched right-hand sides
+#: slower than single ``apply`` calls; the multi-impulse probe sums of
+#: `sample_window_kernels` provide the batching gain instead.  Set
+#: ``UNDULA_COVARIANCE_BATCH=1`` to opt in.
 COVARIANCE_BATCH = os.environ.get("UNDULA_COVARIANCE_BATCH", "0") == "1"
 
 
@@ -249,14 +256,14 @@ def _weighted_science_exposure(diff):
     return getattr(diff, "weighted_science_exposure", None)
 
 
-def _apply_weighting(term, x):
+def _apply_weighting(member, x):
     """M x, the weighting operator of Eq. "joint-deflated-precision"."""
-    return term.apply_weighting_operator(x)
+    return member.apply_weighting_operator(x)
 
 
-def _apply_weighting_many(term, x):
+def _apply_weighting_many(member, x):
     """M x for a batch of science vectors (leading axis)."""
-    return term.apply_weighting_operator_many(x)
+    return member.apply_weighting_operator_many(x)
 
 
 def _science_index(model, science):
@@ -375,8 +382,8 @@ _NAN_MESSAGE = (
 _WHITENING_STRING = (
     "{where}(transform='whitening') was removed: it measured on "
     "the native difference and quoted the result for the whitened one through the "
-    "invariance result of App. B (Eq. 'om-invertible-variance'), which would bypass "
-    "the delivered-frame contract.  For the flux on the delivered difference use the paper's "
+    "invariance result of App. B (Eq. 'om-invertible-variance') instead of operating "
+    "directly on the delivered frame.  For the flux on the delivered difference use the paper's "
     "Sec. 5.6 route, photometry.support_weight(diff, x, PhysicalDifferenceCovariance(diff), "
     "transform=V) with photometry.delivered_variance(...), or pass the whitening V itself "
     "(an object with apply / adjoint, e.g. whitening.WhiteningTransform): "
@@ -567,11 +574,11 @@ NESTED_TOL_FACTOR = 0.1
 """The certification solves (`measure_flux`,
 `transformed_weight`, `covariance_solve`) are outer conjugate gradients
 whose operator nests solution-map solves (Eq. "solution-map-action").
-Their true residual is measured with that inexact operator, so it
-floors at about the nested tolerance.  The nested solves of these
-routes therefore run at NESTED_TOL_FACTOR x ``tol`` (tighter, never
-looser), floored at the tolerance the model's precision can certify
-(`_nested_tol`)."""
+Their true residual is measured with that inexact operator, so it floors
+at about the nested tolerance: at equal tolerances it can land slightly
+above ``tol``.  The nested solves of these routes therefore run at
+``NESTED_TOL_FACTOR`` x ``tol`` (tighter, never looser), floored at the
+tolerance the model's precision can certify (`_nested_tol`)."""
 
 NESTED_TOL_FLOOR_DOUBLE = 1e-12
 """The smallest nested tolerance asked of a double-precision fit: below
@@ -600,6 +607,19 @@ def _covariance_word(covariance, *, where) -> str:
     raise ValueError(f"{where}: covariance {covariance!r} not in {COVARIANCES}")
 
 
+def _warn_large_tile_solve(diff: DifferenceResult) -> None:
+    """Warn once per DifferenceResult when a nested exact-covariance CG solve runs
+    on a large retained mode set (construction and .apply() alone run no outer solve)."""
+    n_band = int(diff.model.modes.n_band)
+    if n_band > LARGE_TILE_MODES and "route" not in diff._cache:
+        diff._cache["route"] = "exact"
+        logger.warning("exact-covariance solves on %d retained modes: the nested route "
+                       "may be slow at this size; the production photometry is the "
+                       "support-confined weight of Sec. 5.6 with one exact covariance "
+                       "action for its variance (support_weight, delivered_variance), "
+                       "and this converged solve is the certification baseline", n_band)
+
+
 def resolve_covariance(diff: DifferenceResult, covariance="scene-independent", *,
                        where="get_covariance") -> str:
     """Validate the covariance of a route that evaluates the
@@ -616,14 +636,6 @@ def resolve_covariance(diff: DifferenceResult, covariance="scene-independent", *
             "covariance'); the physical covariance of the native difference is "
             "PhysicalDifferenceCovariance(diff, tol, maxiter), with the maps read from "
             "the images")
-    n_band = int(diff.model.modes.n_band)
-    if n_band > LARGE_TILE_MODES and "route" not in diff._cache:
-        diff._cache["route"] = "exact"
-        logger.warning("exact-covariance solves on %d retained modes: the nested route "
-                       "may be slow at this size; the production photometry is the "
-                       "support-confined weight of Sec. 5.6 with one exact covariance "
-                       "action for its variance (support_weight, delivered_variance), "
-                       "and this converged solve is the certification baseline", n_band)
     return route
 
 
@@ -732,7 +744,6 @@ class SceneIndependentDifferenceCovariance:
         self.inner_iterations = 0
         self.weighted_science_exposure = _weighted_science_exposure(diff)
         self.member = self.weighted_science_exposure is not None
-        self.rank = self.weighted_science_exposure.n_columns if self.member else 1
 
 
     @property
@@ -830,11 +841,11 @@ class SceneIndependentDifferenceCovariance:
         lam on weakly measured modes), never as an answer."""
         model, sci, xp = self.model, self.sci, self.xp
         g = sci.adjoint_weighted(d)                          # B^H Xi~^{-1} d
-        pre_diag = model.normal_diag() + model.lam + sci.gram_diag()
+        pre_diag = model.normal_diag() + model.lam + sci.normal_term_diag()
         pre_diag = xp.where(pre_diag > 0, pre_diag, 1.0)
 
         def joint_op(coeff):
-            return model.normal_apply_ridged(coeff) + sci.gram_apply(coeff)
+            return model.normal_apply_ridged(coeff) + sci.normal_term_apply(coeff)
 
         z, info = pcg(joint_op, g, precond=lambda r: r / pre_diag,
                       tol=self.tol, maxiter=self.inner_maxiter, xp=xp)
@@ -862,6 +873,7 @@ class SceneIndependentDifferenceCovariance:
                      \mathcal C_\oslash  Eq. B8 (eq:om-optimal-weight)
         """
         xp = self.xp
+        _warn_large_tile_solve(self.diff)
         d = _masked_covariance_vector(
             xp, self.valid, d, name="covariance right-hand side", check_finite=True)
         if warm_start is not None:
@@ -905,13 +917,13 @@ def get_covariance(diff: DifferenceResult, covariance="scene-independent", tol=N
                    maxiter=300, inner_maxiter=None,
                    inner_tol=None) -> SceneIndependentDifferenceCovariance:
     r"""The `SceneIndependentDifferenceCovariance` of a difference product,
-    cached on the product so that repeated photometry, whitening, and
-    cross-epoch calls share it (and its count of inner iterations;
+    cached on the product so that repeated photometry, whitening and
+    detection calls share it (and its count of inner iterations;
     construction itself runs no solve).  ``covariance``:
     'scene-independent';
     'physical' raises, naming `PhysicalDifferenceCovariance`, because the
-    callers of this function (the whitening probes, the Sec. 6.2 check)
-    need the scene-independent covariance.  ``tol`` defaults to the
+    callers of this function (the whitening probes, the Sec. 6.2 check,
+    detection) need the scene-independent covariance.  ``tol`` defaults to the
     model's ``default_solve_tol``; ``inner_maxiter`` is the budget of the
     nested solution-map solves (default: the larger of ``maxiter`` and
     the fit's ``SceneFitConfig.maxiter``).
@@ -983,10 +995,10 @@ def _images(diff) -> list:
         refs = [None] * n_ref
     out = [(f"reference exposure {a}", e) for a, e in enumerate(refs)]
     member = _weighted_science_exposure(diff)
-    for b, term in enumerate(_weighted_science_exposures(model)):
-        label = (f"science exposure {b} (fitted, differenced)" if term is member
+    for b, exposure in enumerate(_weighted_science_exposures(model)):
+        label = (f"science exposure {b} (fitted, differenced)" if exposure is member
                  else f"science exposure {b} (fitted)")
-        out.append((label, getattr(term, "science", None)))
+        out.append((label, getattr(exposure, "science", None)))
     if member is None:
         out.append(("differenced science exposure", diff.science))
     return out
@@ -1060,8 +1072,8 @@ class PhysicalDifferenceCovariance:
     ``weighted_science_exposure`` the differenced exposure's own entry
     (None when it did not take part in the fit).
 
-    tol, maxiter   : controls of the nested solution-map solves (ACF-grade
-                     defaults, as `probe_local_covariance`); the budget is at
+    tol, maxiter   : controls of the nested solution-map solves (defaults
+                     tol = 1e-3, maxiter = 1500); the budget is at
                      least the fit's own ``SceneFitConfig.maxiter`` (the
                      inner systems are the fit's systems, Eq.
                      "solution-map-action"), so a small ``maxiter`` cannot
@@ -1163,13 +1175,13 @@ class PhysicalDifferenceCovariance:
                 self._ref_mid.append(xp.where(wa > 0, wa * wa * s, 0.0))
         self.science_physical_variances = []
         b_star = None
-        for b, term in enumerate(fitted):
-            wb = term.op.weights
+        for b, exposure in enumerate(fitted):
+            wb = exposure.op.weights
             label = f"science exposure {b} (fitted)"
-            if term is member:
+            if exposure is member:
                 b_star = b
                 label = f"science exposure {b} (fitted, differenced)"
-            s = image_map(getattr(term, "science", None), label, wb.size)
+            s = image_map(getattr(exposure, "science", None), label, wb.size)
             if s is None:
                 self.science_physical_variances.append(
                     xp.where(wb > 0, 1.0 / xp.where(wb > 0, wb, 1.0), 0.0))
@@ -1235,6 +1247,7 @@ class PhysicalDifferenceCovariance:
                      at V=I  Eq. 49 (eq:flux-weight), Eq. 98 (eq:joint-flux-weight)
         """
         xp = self.xp
+        _warn_large_tile_solve(self.diff)
         d = _masked_covariance_vector(
             xp, self.valid, d, name="covariance right-hand side", check_finite=True)
         if warm_start is not None:
@@ -1290,16 +1303,16 @@ class PhysicalDifferenceCovariance:
         pairs = [op._run_async(
             lambda op=op, mid=mid: op.adjoint(mid * op.apply(q)))
             for op, mid in zip(self.ops, self._ref_mid)]
-        pairs += [term.op._run_async(
-            lambda term=term, xi_b=xi_b: term.op.adjoint(
+        pairs += [member.op._run_async(
+            lambda member=member, xi_b=xi_b: member.op.adjoint(
                 _apply_weighting(
-                    term, xi_b * _apply_weighting(term, term.op.apply(q)))))
-            for term, xi_b in zip(self.weighted_science_exposures,
-                                  self.science_physical_variances)]
+                    member, xi_b * _apply_weighting(member, member.op.apply(q)))))
+            for member, xi_b in zip(self.weighted_science_exposures,
+                                    self.science_physical_variances)]
         self._ref_normal._join(pairs)
         out = pairs[0][0]
-        for term, _ in pairs[1:]:
-            out = out + term
+        for part, _ in pairs[1:]:
+            out = out + part
         return out
 
     def apply(self, v):
@@ -1356,17 +1369,17 @@ class PhysicalDifferenceCovariance:
         pairs = [op._run_async(
             lambda op=op, mid=mid: op.adjoint_many(mid[None, :] * op.apply_many(q)))
             for op, mid in zip(self.ops, self._ref_mid)]
-        pairs += [term.op._run_async(
-            lambda term=term, xi_b=xi_b: term.op.adjoint_many(
+        pairs += [member.op._run_async(
+            lambda member=member, xi_b=xi_b: member.op.adjoint_many(
                 _apply_weighting_many(
-                    term, xi_b[None, :] * _apply_weighting_many(
-                        term, term.op.apply_many(q)))))
-            for term, xi_b in zip(self.weighted_science_exposures,
-                                  self.science_physical_variances)]
+                    member, xi_b[None, :] * _apply_weighting_many(
+                        member, member.op.apply_many(q)))))
+            for member, xi_b in zip(self.weighted_science_exposures,
+                                    self.science_physical_variances)]
         self._ref_normal._join(pairs)
         out = pairs[0][0]
-        for term, _ in pairs[1:]:
-            out = out + term
+        for part, _ in pairs[1:]:
+            out = out + part
         return out
 
     def apply_many(self, V):
@@ -1418,7 +1431,7 @@ def support_weight(diff: DifferenceResult, x_adopted, covariance, transform=None
     support-confined, conjugate gradients.
 
     The weight lives on the support S_b of Eq. "photometric-columns" --
-    the valid pixels within ``radius`` (analysis-plane science-pixel
+    the valid pixels within ``radius`` (shared-plane science-pixel
     units) of the adopted position ``x_adopted`` (the paper's
     x-check_{*,b}) -- and is zero elsewhere; no cutout is taken
     anywhere.  Its three columns Z-bullet, one per column of the adopted
@@ -1466,7 +1479,7 @@ def support_weight(diff: DifferenceResult, x_adopted, covariance, transform=None
     weight; fixed-weight moment statements assume the supplied
     ingredients are independent of the noise realization.
 
-    radius : support radius in analysis-plane science-pixel units,
+    radius : support radius in shared-plane science-pixel units,
         using the science geometry including its WCS distortion; None =
         1.5 times the radius within which the transformed template
         exceeds 1e-3 of its peak, at least 4 px.  This is an adopted
@@ -1542,14 +1555,14 @@ def support_weight(diff: DifferenceResult, x_adopted, covariance, transform=None
     if iterations < 1:
         raise ValueError(f"iterations={iterations}: at least one conjugate-gradient step")
     T, names = diff.template_columns(x_adopted)
-    tau = np.asarray(T, float) * valid[:, None]
+    T_trans = np.asarray(T, float) * valid[:, None]
     if transform is not None:
-        tau = np.stack([np.asarray(transform.apply(tau[:, j]), float).ravel()
-                        for j in range(tau.shape[1])], axis=1)      # script-T-bullet = V T
+        T_trans = np.stack([np.asarray(transform.apply(T_trans[:, j]), float).ravel()
+                            for j in range(T_trans.shape[1])], axis=1)  # script-T-bullet = V T
     x_adopted = np.asarray(x_adopted, float)
     positions = np.asarray(diff.science_operator.geometry.positions, float)
     dist = np.linalg.norm(positions - x_adopted, axis=1)
-    amplitude = np.where(valid, np.abs(tau[:, 0]), 0.0)
+    amplitude = np.where(valid, np.abs(T_trans[:, 0]), 0.0)
     peak = float(amplitude.max())
     if peak <= 0:
         raise ValueError(f"the transformed template vanishes at {tuple(x_adopted)}")
@@ -1560,7 +1573,7 @@ def support_weight(diff: DifferenceResult, x_adopted, covariance, transform=None
     support = (dist <= radius) & valid
     if not support.any():
         raise ValueError(f"empty support at {tuple(x_adopted)} with radius {radius}")
-    S = support.astype(float)
+    sup_mask = support.astype(float)
     actions = [0]
     batches = [0]
     apply_many = (getattr(covariance, "apply_many", None)
@@ -1572,7 +1585,7 @@ def support_weight(diff: DifferenceResult, x_adopted, covariance, transform=None
         `apply_many`, else one `apply` per row (the default: lockstep
         inner solves can negate batching gains), through V when given
         (Eq. "delivered-physical-covariance": V^H, Delta|_I, V)."""
-        U = S[None, :] * P
+        U = sup_mask[None, :] * P
         if transform is not None:
             U = np.stack([np.asarray(transform.adjoint(u), float).ravel()
                           for u in U])
@@ -1590,11 +1603,11 @@ def support_weight(diff: DifferenceResult, x_adopted, covariance, transform=None
             W = np.stack([np.asarray(transform.apply(w), float).ravel()
                           for w in W])
         actions[0] += P.shape[0]
-        return S[None, :] * W
+        return sup_mask[None, :] * W
 
-    K = tau.shape[1]
+    K = T_trans.shape[1]
     X = np.zeros((K, n))                              # Z-bullet columns (rows)
-    R = np.stack([S * tau[:, j] for j in range(K)])   # residuals, b on entry
+    R = np.stack([sup_mask * T_trans[:, j] for j in range(K)])   # residuals, b on entry
     nb = np.linalg.norm(R, axis=1)
     for j in range(K):
         if nb[j] == 0.0:
@@ -1632,8 +1645,8 @@ def support_weight(diff: DifferenceResult, x_adopted, covariance, transform=None
     residuals = [float(np.sqrt(rr[j])) / nb[j] for j in range(K)]
 
     # script-G-bullet_{cc'} = script-T-bullet_c^H Z_{c'} (Eq. "local-weight"), not symmetrized
-    Imat = tau.T @ Z
-    cond = float(np.linalg.cond(Imat)) if np.all(np.isfinite(Imat)) else np.inf
+    G_cal = T_trans.T @ Z
+    cond = float(np.linalg.cond(G_cal)) if np.all(np.isfinite(G_cal)) else np.inf
     if not cond <= 1e12:
         logger.warning("support weight at %s: the template calibration matrix is "
                        "nearly singular (cond %.3g); the calibration is checked below",
@@ -1641,20 +1654,20 @@ def support_weight(diff: DifferenceResult, x_adopted, covariance, transform=None
     e1 = np.zeros(K)
     e1[0] = 1.0
     try:
-        c = np.linalg.solve(Imat, e1)                 # (script-G-bullet^{-1})^{c1}
+        c = np.linalg.solve(G_cal, e1)                # (script-G-bullet^{-1})^{c1}
     except np.linalg.LinAlgError as exc:
         raise ValueError("singular calibration matrix for the support weight at "
                          f"{tuple(x_adopted)}") from exc
     omega = Z @ c                                     # omega-bullet
     info = 1.0 / float(c[0]) if np.isfinite(c[0]) and c[0] > 0 else None
-    response = tau.T @ omega                          # Eq. "adopted-weight-calibration"
+    response = T_trans.T @ omega                      # Eq. "adopted-weight-calibration"
     if (not np.all(np.isfinite(omega)) or not np.all(np.isfinite(response))
             or np.abs(response - e1).max() > 1e-6):
         raise ValueError(f"calibration failed at {tuple(x_adopted)}: response {response}")
     if details is not None:
         details.update(columns=list(names), Z=Z, support=support,
                        radius=radius, footprint_radius=foot, npix=int(support.sum()),
-                       response=response.tolist(), calibration=Imat,
+                       response=response.tolist(), calibration=G_cal,
                        calibration_cond=cond,
                        residual_relative=residuals, iterations=iterations,
                        covariance_actions=int(actions[0]),
@@ -1674,15 +1687,16 @@ def delivered_variance(covariance, omega, transform=None):
     native covariance action (P3 / P4, ``covariance.apply``), and the
     whitening applied literally (W3 / W4), whose output, the delivered
     covariance column Delta-bullet omega, is contracted with omega on the
-    delivered frame.  The last whitening is applied rather than folded
-    into the contraction
-    through omega^H (V y) = (V^H omega)^H y (the number agrees to
-    rounding; one more cheap whitening).  Without ``transform`` (V = I)
+    delivered frame.  The last whitening is applied explicitly, not
+    folded into the contraction through omega^H (V y) = (V^H omega)^H y
+    (the number agrees to rounding; one more cheap whitening).  Without
+    ``transform`` (V = I)
     it is omega^H Delta|_I omega, one native action.  One covariance
     action; exact for the frozen weight whatever built it.
 
-    covariance : the native covariance action (an object with ``apply``;
-        `PhysicalDifferenceCovariance` for the physical variance).
+    covariance : the native covariance action (an object with ``apply``,
+        and ``quadratic_form`` for V = I; both covariance classes of this
+        module qualify).
     omega      : the flat weight in the coordinates of ``transform``.
     transform  : the prescribed V (an object with ``apply`` / ``adjoint``;
         the adopted whitening V-bullet), or None. Its optional
@@ -1723,13 +1737,13 @@ def delivered_variance(covariance, omega, transform=None):
     if not np.all(np.isfinite(om)):
         raise ValueError("photometric weight must be finite on valid delivered pixels")
     xp = getattr(covariance, "xp", np)
-    q = np.asarray(transform.adjoint(om), float).ravel()            # W5 / W6: V^H omega
-    y = covariance.apply(xp.asarray(q.astype(complex)))              # P3 / P4: Delta|_I (V^H omega)
-    y = np.asarray(_to_host(y)).real.astype(float).ravel()
-    y = np.asarray(transform.apply(y), float).ravel()               # W3 / W4: V (...)
+    u_nat = np.asarray(transform.adjoint(om), float).ravel()        # W5 / W6: V^H omega
+    delta_u = covariance.apply(xp.asarray(u_nat.astype(complex)))   # P3 / P4: Delta|_I (V^H omega)
+    delta_u = np.asarray(_to_host(delta_u)).real.astype(float).ravel()
+    delta_u = np.asarray(transform.apply(delta_u), float).ravel()   # W3 / W4: V (...)
     if output_valid is not None:
-        y = np.where(output_valid, y, 0.0)
-    return float(om @ y)                                             # omega^H Delta-bullet omega
+        delta_u = np.where(output_valid, delta_u, 0.0)
+    return float(om @ delta_u)                                       # omega^H Delta-bullet omega
 
 
 def _physical_covariance(diff: DifferenceResult, tol, maxiter) -> PhysicalDifferenceCovariance:
@@ -1838,9 +1852,13 @@ def physical_retention(diff: DifferenceResult, x_adopted, omega, transform=None,
     Sec. 3.4 (sec:flux-statistics) and Sec. 4.3 (sec:joint-flux-statistics),
     Transient-Flux Statistics:
     eq:ideal-reference-snr, eq:snr-retention, eq:joint-snr-retention.
-    Sec. 5.6 (sec:computable-photometry), Photometry: the actual support weight variance,
-    eq:computable-flux-variance. This applies the paper's baseline comparison
-    to that weight; it is not a separately solved unrestricted optimum.
+    Sec. 5.6 (sec:computable-photometry), Photometry: with the weight of Eq. 150
+    (eq:local-weight) and V = V-bullet_oslash, the S/N retention factor stated after
+    Eq. 155 (eq:computable-snr): script-N-bullet_{oslash,b} / script-N_b^inf =
+    [I_b^inf Var(F-hat_{oslash,b})]^{-1/2}, with the variance of Eq. 154
+    (eq:computable-flux-variance); the true flux F_b cancels. For the converged weight
+    of Eq. 49 (eq:flux-weight) / Eq. 98 (eq:joint-flux-weight) the same ratio is
+    Eq. 57 / Eq. 102.  The numerator's variance is the given weight's own.
     """
     if (variance is None) != (variance_info is None):
         raise ValueError("variance and variance_info must be supplied together")
@@ -1867,13 +1885,13 @@ def physical_retention(diff: DifferenceResult, x_adopted, omega, transform=None,
         return float("nan"), info
     valid = _science_valid(diff)
     T = _templates(diff, x_adopted, valid)
-    tau = T if transform is None else np.stack(
+    T_trans = T if transform is None else np.stack(
         [np.asarray(transform.apply(T[:, c]), float).ravel() for c in range(T.shape[1])],
         axis=1)
     om = np.asarray(omega, float).ravel()
-    if om.size != tau.shape[0] or not np.all(np.isfinite(om)):
+    if om.size != T_trans.shape[0] or not np.all(np.isfinite(om)):
         raise ValueError("omega must be a finite weight in the delivered template domain")
-    response = tau.T @ om
+    response = T_trans.T @ om
     expected = np.zeros(T.shape[1])
     expected[0] = 1.0
     info["calibration_response"] = response.tolist()
@@ -1893,7 +1911,7 @@ def physical_retention(diff: DifferenceResult, x_adopted, omega, transform=None,
     if not np.isfinite(variance) or variance <= 0:
         info["reason"] = "nonpositive-physical-variance"
         return float("nan"), info
-    if np.linalg.matrix_rank(tau) < tau.shape[1]:
+    if np.linalg.matrix_rank(T_trans) < T_trans.shape[1]:
         info["reason"] = "nonestimable-science-baseline"
         return float("nan"), info
     covariance = _physical_covariance(diff, _nested_tol(diff.model, tol), maxiter)
@@ -1905,7 +1923,7 @@ def physical_retention(diff: DifferenceResult, x_adopted, omega, transform=None,
             baseline_information = _baseline_information(T, inv_xi)
         else:
             baseline_information = _transformed_baseline(
-                transform, xi, tau, tol, maxiter, _allow_unconverged(diff.model),
+                transform, xi, T_trans, tol, maxiter, _allow_unconverged(diff.model),
                 label="physical retention baseline", records=outer)
     except (np.linalg.LinAlgError, ValueError) as exc:
         # Strict solve failures retain solver policy; a non-estimable
@@ -1925,27 +1943,27 @@ def physical_retention(diff: DifferenceResult, x_adopted, omega, transform=None,
     return float(np.sqrt(baseline_variance / variance)), info
 
 
-def _theta_columns(transform, variance, tau, tol, maxiter, allow_unconverged,
+def _theta_columns(transform, variance, T_trans, tol, maxiter, allow_unconverged,
                    label="baseline solve", records=None):
-    """Theta^+ tau column by column in the output space of V: Theta =
+    """Theta^+ T_trans column by column in the output space of V: Theta =
     V Xi V^H (Eq. "science-side-transformation") for the flat diagonal
     ``variance`` Xi (0 on masked pixels) and the (P, K) transformed
-    templates ``tau``.  Each column is a conjugate-gradient solve from
-    zero (consistent, tau in Range(Theta); unpreconditioned CG reaches the
-    pseudoinverse solution), checked by its true residual; its CGInfo is
+    templates ``T_trans`` (script-T = V T).  Each column is a conjugate-gradient
+    solve from zero (consistent, T_trans in Range(Theta); unpreconditioned CG
+    reaches the pseudoinverse solution), checked; its CGInfo is
     appended to ``records``.  Returns the (P, K) columns."""
     var = np.asarray(variance, float).ravel()
-    tau = np.asarray(tau, float)
-    if tau.ndim == 1:
-        tau = tau[:, None]
+    T_trans = np.asarray(T_trans, float)
+    if T_trans.ndim == 1:
+        T_trans = T_trans[:, None]
 
     def apply_theta(x):
         return np.asarray(transform.apply(
             var * np.asarray(transform.adjoint(np.asarray(x, float)), float)), float)
 
     cols = []
-    for c in range(tau.shape[1]):
-        w, info = pcg(apply_theta, tau[:, c], precond=None, tol=tol,
+    for c in range(T_trans.shape[1]):
+        w, info = pcg(apply_theta, T_trans[:, c], precond=None, tol=tol,
                       maxiter=maxiter, xp=np, label=f"{label} column {c + 1}")
         check_converged(info, allow_unconverged=allow_unconverged)
         if records is not None:
@@ -1954,57 +1972,57 @@ def _theta_columns(transform, variance, tau, tol, maxiter, allow_unconverged,
     return np.stack(cols, axis=1)
 
 
-def _profiled_information(tau, Z, what):
-    """1 / [(tau^H Z)^{-1}]_11 with the K x K calibration matrix tau^H Z
+def _profiled_information(T_trans, Z, what):
+    """1 / [(T_trans^H Z)^{-1}]_11 with the K x K calibration matrix T_trans^H Z
     as computed (not symmetrized, as Eq. "ideal-reference-weight" prints
     it): the information of the
     calibrated weight built on the columns Z (Eqs. "flux-variance" /
     "ideal-reference-snr")."""
-    G = np.asarray(tau, float).T @ np.asarray(Z, float)
+    G = np.asarray(T_trans, float).T @ np.asarray(Z, float)
     inv11 = float(np.linalg.inv(G)[0, 0])
     if not inv11 > 0:
         raise ValueError(f"{what} is not positive")
     return 1.0 / inv11
 
 
-def _transformed_baseline(transform, variance, tau, tol, maxiter, allow_unconverged,
+def _transformed_baseline(transform, variance, T_trans, tol, maxiter, allow_unconverged,
                           label="baseline solve", records=None):
     """I_inf of Eq. "ideal-reference-snr" in the output space of V:
-    1 / [(script-G^inf)^{-1}]_11 with script-G^inf = tau^H Theta^+ tau
+    1 / [(script-G^inf)^{-1}]_11 with script-G^inf = T_trans^H Theta^+ T_trans
     (Eq. "ideal-reference-weight"), Theta = V Xi V^H (Eq.
     "science-side-transformation") for the flat diagonal ``variance`` Xi
-    and the (P, K) transformed templates ``tau`` (`_theta_columns`;
+    and the (P, K) transformed templates ``T_trans`` (`_theta_columns`;
     checked, the records appended to ``records``)."""
-    tau = np.asarray(tau, float)
-    if tau.ndim == 1:
-        tau = tau[:, None]
-    Z = _theta_columns(transform, variance, tau, tol, maxiter, allow_unconverged,
+    T_trans = np.asarray(T_trans, float)
+    if T_trans.ndim == 1:
+        T_trans = T_trans[:, None]
+    Z = _theta_columns(transform, variance, T_trans, tol, maxiter, allow_unconverged,
                        label=label, records=records)
-    return _profiled_information(tau, Z, "the transformed baseline information")
+    return _profiled_information(T_trans, Z, "the transformed baseline information")
 
 
-def _output_space_columns(cov, transform, tau, tol, maxiter, allow_unconverged,
+def _output_space_columns(cov, transform, T_trans, tol, maxiter, allow_unconverged,
                           label, records):
-    """(V Delta V^H)^+ tau column by column in the output space of V, for
+    """(V Delta V^H)^+ T_trans column by column in the output space of V, for
     the native covariance action ``cov`` (Delta = Delta|_I or script-C;
     App. B's Delta' = V Delta V^H of Eq. "om-transformed-product"): each
     column a conjugate-gradient solve from zero with the operator V^H,
-    ``cov.apply``, V (tau lies in the range of V Delta V^H, Eq.
+    ``cov.apply``, V (T_trans lies in the range of V Delta V^H, Eq.
     "om-range-propagation", so the possibly singular system is consistent
     and CG from zero reaches the pseudoinverse solution), checked;
     the CGInfo records are appended to ``records``.
     Returns the (P, K) columns."""
     xp = getattr(cov, "xp", np)
 
-    def apply_T(x):
-        q = np.asarray(transform.adjoint(np.asarray(x, float)), float).ravel()
-        y = cov.apply(xp.asarray(q.astype(complex)))
-        y = np.asarray(_to_host(y)).real.astype(float).ravel()
-        return np.asarray(transform.apply(y), float).ravel()
+    def apply_delta(x):
+        u_nat = np.asarray(transform.adjoint(np.asarray(x, float)), float).ravel()
+        delta_u = cov.apply(xp.asarray(u_nat.astype(complex)))
+        delta_u = np.asarray(_to_host(delta_u)).real.astype(float).ravel()
+        return np.asarray(transform.apply(delta_u), float).ravel()
 
     cols = []
-    for c in range(tau.shape[1]):
-        w, info = pcg(apply_T, tau[:, c], precond=None, tol=tol, maxiter=maxiter,
+    for c in range(T_trans.shape[1]):
+        w, info = pcg(apply_delta, T_trans[:, c], precond=None, tol=tol, maxiter=maxiter,
                       xp=np, label=f"{label} column {c + 1}")
         check_converged(info, allow_unconverged=allow_unconverged)
         records.append(info)
@@ -2038,9 +2056,10 @@ def covariance_solve(diff: DifferenceResult, values, tol=None,
     lives in ``undula.exact_whitening`` (exact) and ``undula.whitening`` (the
     adopted approximation of Sec. 5.5).
 
-    Reference baseline rather than a production path.  Production freezes the
-    computable weight of Sec. 5.6 (`support_weight`, a few CG steps on
-    a support with the physical covariance action) and publishes its
+    STATUS: CERTIFICATION BASELINE, deprecated as a production path.
+    Production freezes the computable weight of Sec. 5.6 (`support_weight`,
+    a few CG steps on a support with the physical covariance action) and
+    publishes its
     exact variance (`delivered_variance`); a converged solve here is a
     reference to compare with.
 
@@ -2111,14 +2130,15 @@ def transformed_weight(diff: DifferenceResult, x_adopted, transform,
         and CG initialized at zero converges to the pseudoinverse
         solution.
 
-    Returns (tau, omega, information): tau = V t, the transformed adopted
+    Returns (tau, omega, information): tau = V t-check = script-T_{p1} (Eq.
+    "transformed-transient-template"), the transformed adopted
     template (the first column of script-T); omega, the calibrated
     output-space weight (omega^H script-T_c = delta_{1c}: unit response to
-    V t, blind to the transformed dipole images; Eq.
+    V t-check, blind to the transformed dipole images; Eq.
     "om-optimal-calibration"); and the PHYSICAL information of that
     weight, all host float.  The weight lives in the output space of V:
-    its flux is omega . (V D), and it is the vector to
-    hand to ``undula.mc`` products together with ``transform=V``.
+    its flux is omega . (V D), and it is the vector to hand to
+    ``undula.mc`` products together with ``transform=V``.
 
     covariance : 'physical' (default): the columns solve (V Delta V^H) Z = script-T
         with the physical `PhysicalDifferenceCovariance` of the product
@@ -2188,19 +2208,19 @@ def transformed_weight(diff: DifferenceResult, x_adopted, transform,
         cov = get_covariance(diff, "scene-independent", tol, maxiter, inner_tol=nested)
     valid = np.asarray(_to_host(diff.science_operator.weights), float).ravel() > 0
     T = _templates(diff, x_adopted, valid)                       # the triplet, (N, 3)
-    tau = np.stack([np.asarray(transform.apply(T[:, j]), float).ravel()
-                    for j in range(T.shape[1])], axis=1)          # script-T = V T
-    if not np.any(tau[:, 0] != 0):
-        raise ValueError("the transformed template V t vanishes; the "
+    T_trans = np.stack([np.asarray(transform.apply(T[:, j]), float).ravel()
+                        for j in range(T.shape[1])], axis=1)      # script-T = V T
+    if not np.any(T_trans[:, 0] != 0):
+        raise ValueError("the transformed adopted template V t-check vanishes; the "
                          "transient is not estimable in this output space")
-    Z = _output_space_columns(cov, transform, tau, tol, maxiter,
+    Z = _output_space_columns(cov, transform, T_trans, tol, maxiter,
                               _allow_unconverged(model), "transformed weight", [])
-    G = tau.T @ Z                                                # script-G, as computed
+    G = T_trans.T @ Z                                            # script-G, as computed
     G_inv = np.linalg.inv(G)                                     # (script-G^{-1})
     if not G_inv[0, 0] > 0:
         raise ValueError("non-positive matched-filter information for the "
                          "transformed weight")
-    omega = Z @ G_inv[:, 0]                                      # calibrated: tau^H omega = e_1
+    omega = Z @ G_inv[:, 0]                                      # calibrated: T_trans^H omega = e_1
     if missing:
         information = float("nan")
     else:
@@ -2211,7 +2231,7 @@ def transformed_weight(diff: DifferenceResult, x_adopted, transform,
         information = 1.0 / var
     logger.info("transformed weight at %s (%s): physical information %.4g",
                 tuple(np.asarray(x_adopted, float)), route, information)
-    return tau[:, 0], omega, information
+    return T_trans[:, 0], omega, information
 
 
 def _science_valid(diff) -> np.ndarray:
@@ -2260,10 +2280,10 @@ def _positions(diff, positions):
     """(Npos, 2) plane positions: the given ones, or a joint member's
     profiled position."""
     if positions is None:
-        if diff.fitted_position is None:
+        if diff.x_adopted is None:
             raise ValueError("positions is required unless the exposure is "
                              "a member exposure of a joint fit")
-        positions = diff.fitted_position
+        positions = diff.x_adopted
     return np.atleast_2d(np.asarray(positions, float))
 
 
@@ -2346,16 +2366,15 @@ def measure_flux(diff: DifferenceResult, positions=None, tol=None,
                 flux is omega . (V D) on the transformed difference and
                 the variance follows the chain P5 / P6 of Table 1
                 (`delivered_variance`): no weight is pulled back onto the
-                native difference. The same triplet
-                weight prescription applies.  None or 'identity' (or
-                an object named 'identity' whose ``valid`` mask keeps
-                every valid science pixel, the declared V = I of mode 2)
-                is the native difference; an object named 'identity' that
-                masks a valid science pixel is the selection
-                V = diag(valid) and is measured as a general V.  The
-                string 'whitening' raises: use
-                `support_weight` with `delivered_variance`, or pass the
-                whitening itself.
+                native difference.  The same triplet weight prescription
+                applies.  None or 'identity' (or an object named
+                'identity' whose ``valid`` mask keeps every valid science
+                pixel, the declared V = I of mode 2) is the native
+                difference; an object named 'identity' that masks a valid
+                science pixel is the selection V = diag(valid) and is
+                measured as a general V.  The string 'whitening' raises:
+                use `support_weight` with `delivered_variance`, or pass
+                the whitening itself.
 
     tol, maxiter : the conjugate gradients behind the weight (checked);
                 ``tol`` defaults to the model's ``default_solve_tol``.
@@ -2502,12 +2521,12 @@ def _photometry(diff, pos, *, covariance, weight, transform, tol, maxiter, where
         outer = []
         T = _templates(diff, x_adopted, valid)
         if transform is None:
-            tau = T
+            T_trans = T
         else:
-            tau = np.stack([np.asarray(transform.apply(T[:, j]), float).ravel()
-                            for j in range(T.shape[1])], axis=1)          # script-T = V T
-            if not np.any(tau[:, 0] != 0):
-                raise ValueError("the transformed template V t vanishes; the "
+            T_trans = np.stack([np.asarray(transform.apply(T[:, j]), float).ravel()
+                                for j in range(T.shape[1])], axis=1)      # script-T = V T
+            if not np.any(T_trans[:, 0] != 0):
+                raise ValueError("the transformed adopted template V t-check vanishes; the "
                                  "transient is not estimable in this output space")
         # -- the weight: Z = Delta^+ script-T, omega = Z (script-G^{-1})^{c1}
         Z_si_baseline = None
@@ -2523,7 +2542,7 @@ def _photometry(diff, pos, *, covariance, weight, transform, tol, maxiter, where
                     cols.append(np.asarray(_to_host(w)).real.astype(float).ravel())
                 Z = np.stack(cols, axis=1)
             else:
-                Z = _output_space_columns(cov, transform, tau, tol, maxiter, allow,
+                Z = _output_space_columns(cov, transform, T_trans, tol, maxiter, allow,
                                           "certification", outer)
         elif transform is None:
             Z = w_si[:, None] * T                          # U = Xi~^{-1} T
@@ -2531,10 +2550,10 @@ def _photometry(diff, pos, *, covariance, weight, transform, tol, maxiter, where
             # Eq. "ideal-reference-weight" at Theta = V Xi~ V^H: the template
             # weight in the output space of V (U at V = I); the same columns
             # give the scene-independent baseline
-            Z = _theta_columns(transform, xi_si, tau, tol, maxiter, allow,
+            Z = _theta_columns(transform, xi_si, T_trans, tol, maxiter, allow,
                                label="template weight", records=outer)
             Z_si_baseline = Z
-        G = tau.T @ Z                                      # script-G, as computed
+        G = T_trans.T @ Z                                  # script-G, as computed
         G_inv = np.linalg.inv(G)
         if not G_inv[0, 0] > 0:
             raise ValueError(f"the template calibration matrix at {x_adopted} "
@@ -2593,7 +2612,7 @@ def _photometry(diff, pos, *, covariance, weight, transform, tol, maxiter, where
             elif Z_si_baseline is not None:
                 info_inf_si = 1.0 / float(G_inv[0, 0])
             else:
-                info_inf_si = _transformed_baseline(transform, xi_si, tau, tol, maxiter,
+                info_inf_si = _transformed_baseline(transform, xi_si, T_trans, tol, maxiter,
                                                     allow, label="baseline", records=outer)
             info_si = 1.0 / var_si
             out.flux_err_scene_independent[i] = var_si ** 0.5

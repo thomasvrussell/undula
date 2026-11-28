@@ -145,7 +145,7 @@ class NativeSourceResponse:
 
     ``prepared`` holds the effective PSF e_r at its source positions r (the
     space-telescope note's Figure 8), unshifted. ``wcs_offset_vector``
-    optionally supplies the exposure's WCS offset vector c (Figure 7): a trial
+    optionally supplies the exposure's WCS offset vector c (the note's Figure 7): a trial
     position is a detector position eta used by the WCS, and the inverse of
     H: r -> eta = r + c recovers its source position r; the four neighboring
     effective PSFs are then interpolated there. Cubic sampling uses the actual
@@ -260,14 +260,14 @@ class NativeSourceResponse:
         receivers = np.asarray(receiver_xy, dtype=float)
         if receivers.ndim != 2 or receivers.shape[1] != 2 or not np.all(np.isfinite(receivers)):
             raise ValueError("receiver_xy must be finite native (n,2) coordinates")
-        source = _pair(source_xy, "source_xy")
-        absolute_source = source + self.detector_offset_xy
+        eta_local = _pair(source_xy, "source_xy")
+        eta = eta_local + self.detector_offset_xy
         gx, gy = self.prepared.grid_x, self.prepared.grid_y
-        geometric = (absolute_source if self.wcs_offset_vector is None
-                     else self.wcs_offset_vector.inverse(absolute_source))
-        lookup=geometric
+        r_source = (eta if self.wcs_offset_vector is None
+                    else self.wcs_offset_vector.inverse(eta))
+        lookup = r_source
         if self.boundary is not None:
-            _, lookup, _ = self.boundary.coordinates(geometric)
+            _, lookup, _ = self.boundary.coordinates(r_source)
             self.boundary.check_grid(lookup, gx, gy)
         if not (gx[0] <= lookup[0] <= gx[-1] and gy[0] <= lookup[1] <= gy[-1]):
             raise ValueError(
@@ -279,7 +279,7 @@ class NativeSourceResponse:
         ix, iy = max(ix, 0), max(iy, 0)
         tx = (lookup[0]-gx[ix])/(gx[ix+1]-gx[ix])
         ty = (lookup[1]-gy[iy])/(gy[iy+1]-gy[iy])
-        delta = receivers+self.detector_offset_xy-geometric
+        delta = receivers + self.detector_offset_xy - r_source
         values = sum(weight*self._profile(j, i, delta) for j, i, weight in (
             (iy, ix, (1-tx)*(1-ty)), (iy, ix+1, tx*(1-ty)),
             (iy+1, ix, (1-tx)*ty), (iy+1, ix+1, tx*ty)))
@@ -311,6 +311,11 @@ def fit_source_response(response, data, error, initial_xy, *, mask=None,
     owns their explicit detector offset. The supplied baseline background remains
     fixed. Amplitude is a nuisance scale, not final scientific photometry. Formal
     errors use the supplied diagonal error image without empirical rescaling.
+
+    Paper
+    -----
+    Sec. 2.3 (sec:template-position): the adopted transient position x-check_{*,b} of
+    Eq. 15 (eq:joint-adopted-template), inferred from the science data.
     """
     from astropy.modeling import Fittable2DModel, Parameter
     from astropy.table import Table
@@ -472,7 +477,13 @@ def validate_position_record(record, *, expected_scope=None):
 
 
 def write_position_record(path, sky_degrees, *, scope, provenance):
-    """Publish an immutable content-identified position for every construction."""
+    """Publish an immutable content-identified position for every construction.
+
+    Paper
+    -----
+    Sec. 2.3 (sec:template-position): the adopted transient position x-check_{*,b} of
+    Eq. 15 (eq:joint-adopted-template), inferred from the science data.
+    """
     record = dict(schema=POSITION_SCHEMA, sky_degrees=list(map(float, sky_degrees)),
                   coordinate_frame="ICRS", pixel_origin=0, scope=scope, provenance=provenance)
     record["record_sha256"] = _record_digest(record)

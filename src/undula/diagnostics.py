@@ -1,26 +1,25 @@
-"""Optional response checks and diagnostics of a static-scene fit: the flux bias of the delivered
-difference at the fitted scene (beyond the paper), the static-scene fit's
-maps without a fit, and the science exposure's response operator.
+"""Optional response checks and diagnostics of a static-scene fit: a fitted-scene
+diagnostic of Eq. 153 (beyond the paper; does not measure the true bias), the
+static-scene fit's maps without a fit, and the science exposure's response operator.
 
 The caller declares a fixed regularization operating point. These functions
 evaluate that fit; they do not select its ridge or refinement count, apply a
 campaign-derived bias multiplier, or certify an unknown transient-relative
-bias. A point-source residual sweep is a finite sample of the paper's ratio,
-not a certificate over every position in a continuous region.
+bias. A point-source residual sweep is a finite sample of this package's ratio
+(beyond the paper), not a certificate over every position in a continuous region.
 
 `fitted_scene_bias`
-    The flux bias of the DELIVERED difference at the fitted scene:
-    Re[omega^H mu-bullet(f-hat)] with mu-bullet(f) = V B (delta - P) f the
-    static-scene bias of the delivered difference (Eq.
-    "difference-conditional-mean" / "joint-difference-mean" with the
-    adopted science-side transformation V) and omega the delivered-frame
-    photometric weight: script-B-bullet_{oslash,b}(f) of Eq.
-    "computable-flux-bias" evaluated at the fitted scene f-hat in place of
-    the true static scene f.  The substitution f -> f-hat is this package's
-    diagnostic, beyond the paper.  It equals the workflow's
-    ``bias_fitted_scene`` rows (omega-bullet . ``difference_bias``).
-    ``transform`` is required so the diagnostic is evaluated on the
-    delivered difference rather than the native frame.
+    A fitted-scene diagnostic of Eq. 153 (eq:computable-flux-bias), beyond the
+    paper: Re[omega^H mu-bullet(f-hat)] with mu-bullet(f) = V B (delta - P) f
+    the static-scene bias of the delivered difference (Eq.
+    "difference-conditional-mean" / "joint-difference-mean" with the adopted
+    science-side transformation V) and omega the delivered-frame photometric
+    weight, i.e. script-B-bullet_{oslash,b}(f) of Eq. "computable-flux-bias"
+    evaluated with the fitted scene f-hat in place of the true static scene f.
+    It does not measure the true bias (it is shrunk on weak modes and carries
+    fit noise).  It equals the workflow's ``bias_fitted_scene`` rows
+    (omega-bullet . ``difference_bias``), and ``transform`` is required
+    (there is no native-frame fallback).
 `fitted_scene_bias_noise`
     Conditional physical-noise scale of that diagnostic at the same fixed
     production weight, propagated deterministically through its adjoint and
@@ -30,9 +29,9 @@ not a certificate over every position in a continuous region.
 `build_scene_fit_operators`
     The reference-only static-scene fit's maps (H, the ridge, the solution
     map, the residual filter) built without images and without a solve,
-    for scene-blind quantities such as the bias cap of Sec. 6.3;
-    this constructor cannot supply fitted scene
-    coefficients to subtraction.
+    for scene-blind quantities such as this package's bias-cap sweep
+    (`SceneModel.worst_point_source_residual`, beyond the paper);
+    this constructor cannot supply fitted scene coefficients to subtraction.
 `science_operator`
     The science exposure's static response operator B for a model.
 `check_response_cutoff`
@@ -40,18 +39,16 @@ not a certificate over every position in a continuous region.
     the retained cutoff. It is never called automatically by a workflow.
 
 Quantities the paper defines on the delivered difference image are
-computed there: `fitted_scene_bias` contracts the
-delivered-frame weight with the static-scene bias of the delivered
-difference, never a weight pulled back onto the native difference.
+computed there: `fitted_scene_bias` contracts the delivered-frame weight
+with the static-scene bias of the delivered difference, never a weight
+pulled back onto the native difference.
 
-Removed:
-``template_weight``, the calibrated single-template weight u / gram_11
-(u = Xi~^{-1} t, gram_11 = t^H Xi~^{-1} t) at an adopted position, a
-K = 1 member of the calibrated class of app:optimal-photometry.  The
-triplet is the only template set; the triplet's counterpart in the Xi~
-metric is ``measure_flux(weight="template")`` (the profiled weight
-U calligraphic-G^{-1} e_1, ``WeightedScienceExposure.profiled_weight`` on a
-joint member).  Reading the removed name raises AttributeError.
+Removed single-template helper: ``template_weight`` (the K = 1 calibrated
+weight u / gram_11 on the native difference) is no longer part of this
+module because the adopted template triplet is the only supported template
+set; its triplet counterpart in the Xi~ metric is
+``measure_flux(weight="template")`` (``WeightedScienceExposure.profiled_weight``
+on a joint member).  Accessing ``template_weight`` raises AttributeError.
 """
 from __future__ import annotations
 
@@ -82,8 +79,8 @@ _ARCHIVED_SINGLE_MESSAGE = (
     "undula.diagnostics.{name} was removed with the single-template (K = 1) "
     "route: it was the single-template weight u / gram_11 "
     "(u = Xi~^{{-1}} t) on the native difference.  The adopted template triplet of Eq. "
-    "'joint-tangent-columns' is the only template set; its weight in the same Xi~ metric is "
-    "measure_flux(diff, x, weight='template') (U calligraphic-G^{{-1}} e_1).")
+    "'joint-tangent-columns' is the only supported template set; its weight in the same "
+    "Xi~ metric is measure_flux(diff, x, weight='template') (U calligraphic-G^{{-1}} e_1).")
 
 
 def __getattr__(name):
@@ -127,9 +124,9 @@ def build_scene_fit_operators(modes, references: list[ReferenceExposure],
     These maps depend only on the geometry, the responses and the
     scene-independent weighting covariance Sigma~ (Sec. 3.2: the
     reconstruction is scene blind), so this model serves every scene-blind
-    quantity before any pixel value is used, e.g. the bias cap R of Eq.
-    "psc-definition" (Sec. 6.3, ``SceneModel.worst_point_source_residual``
-    with the adopted science-side transformation).
+    quantity before any pixel value is used, e.g. this package's bias-cap
+    sweep (``SceneModel.worst_point_source_residual`` with the adopted
+    science-side transformation, beyond the paper).
 
     Returns a `SceneModel` with ``maps_only=True``: its lambda, Q and
     residual filter are bit-identical to those of the fitted model (the
@@ -175,14 +172,14 @@ def _scene_in_band(model: SceneModel, coefficients):
 
 def fitted_scene_bias(model: SceneModel, science, omega, transform=None, coefficients=None,
                       k=None, tol=None, maxiter=None, *, return_convergence=False):
-    r"""The flux bias of the DELIVERED difference at the fitted scene
-    (beyond the paper):
+    r"""A fitted-scene diagnostic of Eq. 153 (eq:computable-flux-bias),
+    beyond the paper (does not measure the true bias):
 
         B-bullet(f-hat) = Re[ omega^H  mu-bullet(f-hat) ],
         mu-bullet(f-hat) = V (B (delta - P) f-hat)|_I,
 
     i.e. script-B-bullet_{oslash,b}(f) of Eq. "computable-flux-bias" (Sec.
-    5.6) evaluated at the fitted scene f-hat in place of the true static
+    5.6) evaluated with the fitted scene f-hat in place of the true static
     scene f.  mu-bullet(f) is the static-scene bias of the delivered
     difference, the difference-image bias mu(f) = C f of Eq.
     "difference-conditional-mean" (joint: Eq. "joint-difference-mean") with
@@ -195,14 +192,14 @@ def fitted_scene_bias(model: SceneModel, science, omega, transform=None, coeffic
     delivered-frame photometric weight (omega-bullet of Eq. "local-weight";
     any calibrated weight on the delivered frame).
 
-    Beyond the paper: the paper evaluates this bias for a given static
-    scene f (Sec. 5.6; Sec. 6.3: the photometric bias "depends on the
-    static scene f"); putting the fitted scene f-hat there is this
-    package's diagnostic.  It is structurally shrunk: E[f-hat] = P f, so
-    its expectation is Re[omega^H V B (delta - P) P f], the true bias
-    shrunk by the factor phi_{lam,k,r} of Eq. "regularized-shrinkage-factor"
-    on exactly the modes that carry it, and the fit's own noise passes
-    through the filter as a noise floor; it is an estimate, not the bias.
+    Beyond the paper: the paper defines this bias for a given static scene f
+    (Sec. 5.6); substituting the fitted scene f-hat is this package's
+    diagnostic, and it does not measure the true bias.  It is structurally
+    shrunk: E[f-hat] = P f, so its expectation is
+    Re[omega^H V B (delta - P) P f], the true bias shrunk by the factor
+    phi_{lam,k,r} of Eq. "regularized-shrinkage-factor" on the weakly
+    constrained modes that carry it, while the fit's own noise passes
+    through the filter as a noise floor (and can flip its sign).
     With the true scene passed as ``coefficients`` it is the paper's
     B-bullet(f) itself.  At ridge zero the diagnostic with the fitted scene
     is zero by construction (the fitted scene lies in the range of the
@@ -270,7 +267,7 @@ def fitted_scene_bias(model: SceneModel, science, omega, transform=None, coeffic
                     Eq. 42 (eq:difference-conditional-mean) (joint
                     Eq. 93 (eq:joint-difference-mean)) at the adopted V, on the valid pixels
     Formula, Eq. 153 (eq:computable-flux-bias):
-      \mathbb E[\widehat F_{\oslash,b}\mid f,\{F_{\mathcal{b}}\}]
+      \mathbb E[\widehat F_{\oslash,b}\mid f,\{F_{\mathscr b}\}]
         =F_b+\mathscr B^\bullet_{\oslash,b}(f),\quad
       \mathscr B^\bullet_{\oslash,b}(f):=
         \Re\!\left[((\omega^\bullet_{\oslash})^p)^*(\mu^\bullet_{\oslash})_p(f)\right]
@@ -281,10 +278,11 @@ def fitted_scene_bias(model: SceneModel, science, omega, transform=None, coeffic
       (`SceneModel.residual_filter`), because the printed difference cancels at a loose CG
       tolerance.
     Beyond the paper: the default scene, the fitted \widehat{f}_\oslash in place of the true f, as
-      in the workflow's difference_bias product \mu^\bullet_\oslash(\widehat{f}_\oslash): a shrunk
-      estimate of the bias, since \mathbb{E}[\widehat{f}\mid f] = Pf Eq. 37 (eq:general-scene-mean)
-      (joint Eq. 89 (eq:joint-scene-mean)).  With the true f passed as coefficients it is the
-      paper's quantity.
+      in the workflow's ``difference_bias`` product \mu^\bullet_\oslash(\widehat{f}_\oslash) and
+      ``bias_fitted_scene`` rows: a fitted-scene diagnostic that does not measure the true bias
+      (\mathbb{E}[\widehat{f}\mid f] = Pf Eq. 37 (eq:general-scene-mean), joint
+      Eq. 89 (eq:joint-scene-mean), shrinks it on weak modes while passing fit noise).  With the
+      true f passed as coefficients it is the paper's quantity.
     """
     if transform is None:
         raise ValueError(
@@ -292,7 +290,7 @@ def fitted_scene_bias(model: SceneModel, science, omega, transform=None, coeffic
             "transformation of the delivered difference (the frozen "
             "WhiteningTransform V-bullet, or undula.whitening.IdentityTransform "
             "when V = I is declared).  The flux bias of Eq. \"computable-flux-bias\" "
-            "is defined on the delivered difference, not on the native frame")
+            "is defined on the DELIVERED difference and has no native-frame fallback")
     if not callable(getattr(transform, "apply", None)):
         raise TypeError("fitted_scene_bias: transform must provide apply(x) (the adopted "
                         "science-side transformation on flat pixel vectors); pass "
@@ -333,8 +331,9 @@ def fitted_scene_bias_noise(model, science, omega, *, transform,
     """Deterministic conditional noise of the frozen fitted-scene diagnostic.
 
     For b = Re[omega^H V B (I-P) f-hat], propagate the same frozen real
-    functional through the physical coefficient covariance Q H_phys Q^H:
-    h = (I-P)^H B^H J^H V^H Re(omega), z = Q^H h, variance = Re[z^H H_phys z].
+    functional through the physical coefficient covariance Q H[Sigma] Q^H
+    (joint: Q H_J[Sigma, Xi] Q^H): h = (I-P)^H B^H J^H V^H Re(omega),
+    z = Q^H h, variance = Re[z^H H[Sigma] z] (joint: H_J[Sigma, Xi]).
     J is the diagonal mask in the full native science-pixel embedding: it
     zeros invalid entries without changing the vector length. Q and I-P are Hermitian for the
     configured ridge/refinement prescription; their existing checked actions
@@ -343,7 +342,7 @@ def fitted_scene_bias_noise(model, science, omega, *, transform,
     ``science`` must be this model's DifferenceResult. Every fitted reference
     and every fitted science exposure must provide its physical covariance.
     A reference-only target's independent science noise does not enter the
-    fitted scene. A joint target's noise already enters H_phys through its
+    fitted scene. A joint target's noise already enters H_J[Sigma, Xi] through its
     profiled weighting operator; no extra science-noise term is added.
 
     Model, delivered weight, adopted position, transform, input covariance and
@@ -357,6 +356,13 @@ def fitted_scene_bias_noise(model, science, omega, *, transform,
     provenance. The result is deterministic for the declared operators, up to
     their numerical approximation and solver tolerance; it has no Monte Carlo
     sampling error. The generic field-noise ensemble is a separate diagnostic.
+
+    Paper
+    -----
+    Secs. 3.3 / 4.2: variance = h^H Pi h, with Pi of Eq. 44 (eq:scene-covariance)
+      (joint: Eq. 94, eq:joint-scene-covariance) = Q H[Sigma] Q (joint: Q_J H_J[Sigma, Xi] Q_J),
+      H[Sigma] and H_J[Sigma, Xi] of Eqs. 127 / 128 (actions P1 / P2).
+    Beyond the paper: its use for the fitted-scene diagnostic.
     """
     from .photometry import PhysicalDifferenceCovariance
 
@@ -431,7 +437,7 @@ def check_response_cutoff(transfer, geometry, positions, *, cutoff,
                           power_tolerance=1e-6):
     r"""Explicitly sample Fourier tails of complete transported pixel responses.
 
-    This optional CPU diagnostic calls ``exact_profile_factor`` on the supplied
+    This optional CPU diagnostic calls ``exact_centered_transfer`` on the supplied
     detector positions and a shared-plane frequency grid extending beyond
     ``cutoff``. It uses the full coordinate map and receiving-area convention,
     without a ModeSet mask, SVD compression, image resampling or scene fit.
@@ -459,14 +465,18 @@ def check_response_cutoff(transfer, geometry, positions, *, cutoff,
     detector positions; also check real-space sampling/support convergence.
     Run separately for all relevant static and transient response families.
 
-    Paper: Sec. 2.2 (``sec:finite-scene``), omitted response beyond the retained
-    modes; Sec. 5.1 (``static-centered-transfer``), the centered Fourier response
-    W, whose amplitude equals that of the uncentered kernel's transform.
+    Paper: Sec. 2.2 (sec:finite-scene) chooses the cutoff nu_c so that it
+    bounds the Fourier support of all transported effective response kernels
+    (the assumption behind the mode set of Eq. 9, eq:modelist); this function
+    checks that assumption at sampled positions. Beyond the paper: the
+    out-of-band power fraction and its tolerance. Sec. 5.1 (sec:workform): W
+    is the centered transfer function of Eq. 108 (eq:static-centered-transfer)
+    (science pixel: Eq. 110), and |W| = |A|.
     The sampling grid and acceptance tolerance are numerical diagnostics.
     """
     from time import perf_counter
 
-    from .response import exact_profile_factor
+    from .response import exact_centered_transfer
 
     cutoff = float(cutoff)
     extent = float(frequency_half_width)
@@ -500,7 +510,7 @@ def check_response_cutoff(transfer, geometry, positions, *, cutoff,
     weights = np.ones(n)
     weights[[0, -1]] = 0.5
     weights = weights[:, None] * weights[None, :]
-    response = exact_profile_factor(transfer, geometry, positions, frequencies)
+    response = exact_centered_transfer(transfer, geometry, positions, frequencies)
     if not np.all(np.isfinite(response)):
         raise ValueError("transported Fourier response contains non-finite values")
     dc = np.abs(response[:, (n * n) // 2])

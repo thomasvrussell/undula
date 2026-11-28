@@ -7,7 +7,7 @@ level-2 exposures, reducing a run to a configuration and a trigger:
     refs   = [ExposureSpec(path, epsf_grid=grid_path, wcs_epsf_grid=wcs_grid_path) for ...]
     target = ExposureSpec(sci_path, epsf_grid=..., transient_epsf_grid=..., wcs_epsf_grid=...)
     wcs_position_type = ...  # what the WCS uses: how the WCS of the products was made
-    cfg    = WorkflowConfig(ra=..., dec=..., L=192, cutoff=1.25, ridge=1e-6, refine=1,
+    cfg    = WorkflowConfig(ra=..., dec=..., L=256, cutoff=1.25, ridge=0.004, refine=1,
                             wcs_position_type=wcs_position_type)
     summary = run_reference_only(cfg, refs, target, out_dir)
     cfg_j  = WorkflowConfig(ra=..., dec=..., wcs_position_type=wcs_position_type,
@@ -46,11 +46,17 @@ transformation``:
         delivered difference (paper Sec. 3: "form the native difference
         with V = I"), and every step runs exactly as in mode 1 with V = I
         (`whitening.IdentityTransform`): the delivered difference, the
-        static-scene bias, the photometry with its physical error and S/N,
-        the Monte Carlo, the leverage score and the bias cap (labelled
-        V = I).  The Sec. 6.2 whitening check has nothing to check and is
+        fitted-scene bias diagnostic, the photometry with its physical error and observed S/N,
+        the Monte Carlo, the leverage score and the optional bias cap (beyond
+        the paper, labelled V = I).  The Sec. 6.2 whitening check has nothing to check and is
         skipped with a note in the summary. The optional detection score
         uses the same complete-response construction in both modes.
+
+``snr`` is the observed S/N, flux / fluxerr: the measured flux of Eq. 152
+(eq:computable-flux) over the square root of Eq. 154
+(eq:computable-flux-variance), as the paper's JWST section quotes it.  The
+S/N of Eq. 155 (eq:computable-snr) takes the true flux F_b; it equals
+F_b / fluxerr.
 
 The mode is written to the summary (``science_side_transformation``)
 and to every product header (``SSTRANS``).
@@ -63,22 +69,25 @@ R2, R4; Eq. "matfree-rhs") -> static-scene fit (S5 / S6; Eq.
 "native-difference", an intermediate product) -> delivered difference
 (mode 1: W3 / W4, the window kernels of V-bullet sampled once from
 W1 / W2 covariance columns, Eq. "sampled-kernel", with the correlation
-range xi_c inferred from C; mode 2: V = I) -> in mode 1 the whitening
-check of Sec. 6.2 (Eq. "wc-whitening-error") -> the photometry of Sec.
-5.6 (transformed triplet, linear solves, template calibration matrix and
-weight, Eqs. "photometric-columns" / "local-weight"; flux, Eq.
-"computable-flux"; flux variance, Eq. "computable-flux-variance", one
-physical covariance action) -> the static-scene bias component of the
+range xi_c inferred from C; mode 2: V = I) -> in mode 1, on request
+(``whitening_check=True``), the whitening check of Sec. 6.2 (Eq.
+"wc-whitening-error") -> a fitted-scene diagnostic of the static-scene bias of the
 delivered difference (``difference_bias``: mu of Eq.
-"difference-conditional-mean" / mu_J of Eq. "joint-difference-mean" with
-the adopted V and the fitted scene f-hat in place of f) contracted with
-the delivered weight (the flux-estimate bias of Eq.
-"computable-flux-bias", f-hat for f) -> the Monte Carlo of Sec. 5.7
+"difference-conditional-mean" / mu_J of Eq. "joint-difference-mean" evaluated with
+the adopted V and the fitted scene f-hat in place of f; beyond the paper, does
+not measure the true bias) -> the photometry
+of Sec. 5.6 (transformed triplet, linear solves, template calibration
+matrix and weight, Eqs. "photometric-columns" / "local-weight"; flux, Eq.
+"computable-flux"; flux variance, Eq. "computable-flux-variance", one
+physical covariance action; with the diagnostic rows omega . difference_bias,
+Eq. "computable-flux-bias" evaluated with f-hat in place of f) -> on
+request (``fitted_scene_bias_noise=True``) the fitted-scene bias noise ->
+on request (product ``delivered_difference_variance_mc``) the Monte Carlo of Sec. 5.7
 (variance map of the delivered difference and the flux variance of the
 production weight, beside the exact one) -> for a joint member the
-leverage score of Sec. 6.1 (Eq. "mc-leverage") -> optionally the bias
-cap of Sec. 6.3 (Eq. "psc-definition" with the adopted V over the tile
-sweep).  The adopted template triplet (paper Eq. "joint-tangent-columns")
+leverage score of Sec. 6.1 (Eq. "mc-leverage") -> optionally this package's
+bias-cap sweep (``bias_cap=True``, beyond the paper).  The adopted template triplet
+(paper Eq. "joint-tangent-columns")
 is the only template set, in the joint fit and in the photometry.
 
 Precision and tolerances: double precision only, with the fit tolerance
@@ -106,16 +115,17 @@ failed stages preserve and re-raise the original exception.
     delivered_difference    the delivered difference V D (Eq. "delivered-difference"),
                             the paper's final product: V-bullet D in mode 1, the native
                             difference itself in mode 2
-    difference_bias         the static-scene bias component of the delivered difference,
-                            V B (delta - P) f-hat
+    difference_bias         fitted-scene diagnostic of Eq. 42 / Eq. 93 (beyond the paper):
+                            V B (delta - P) f-hat; does not measure the true bias
     photometric_weight      the delivered-frame weights omega, one plane per photometry
                             row (rows, positions and route in the header and in
                             summary['products_info'])
-    whitening_kernels       (npz, mode 1) the LocalCovariance kernels, tiling, zero-lag
-                            corrections and range data, enough to rebuild the
-                            WhiteningTransform (`load_whitening_kernels`)
-    delivered_difference_variance_mc  Monte Carlo variance of the delivered difference
-                            (Sec. 5.7)
+    whitening_kernels       (npz, mode 1) the window covariance kernels varrho-hat_{oslash,n}
+                            from which the adopted whitening is built: the WindowKernels
+                            kernels, tiling, zero-lag corrections and range data, enough to
+                            rebuild the WhiteningTransform (`load_whitening_kernels`)
+    delivered_difference_variance_mc  (on request) Monte Carlo variance of the delivered
+                            difference (Sec. 5.7)
     detection_map           (on request) complete-response pointwise score in sigma
                             units, on a configurable grid (default 0.25 native pixel);
                             one covariance action per candidate, so bound the grid
@@ -134,11 +144,12 @@ Optional products (written only when named in ``cfg.products``):
                             its sampled pixels (a cube)
     whitened_background_std (mode 1) source-masked background scatter and unclipped
                             lag correlations of the delivered difference, in summary.whitening only
+    delivered_transient_model  V T_{l1} F-hat at the adopted position: the flux component
+                            of the delivered difference (no position or dipole refit)
+    delivered_transient_residual  the delivered difference minus that component
 
 Under "identity" the whitened images are the ``science`` and
 ``scene_model`` products themselves, and requesting them raises.
-
-See `undula.io` and `undula.preparation` for the physical and coordinate conventions.
 
 """
 
@@ -261,7 +272,8 @@ from .whitening import (  # noqa: F401
     XI_C_LEAKAGE,
     IdentityTransform,
     WhiteningTransform,
-    probe_local_covariance,
+    WindowKernels,
+    sample_window_kernels,
 )
 
 logger = logging.getLogger("undula.workflow")
@@ -419,21 +431,23 @@ def run_reference_only(
     Sec. 5) on one target science exposure, in the order of the
     reference-only flow of Section 5: static-scene fit (R2, S5) -> native
     difference (R3) -> delivered difference (mode 1: W3, kernels from W1
-    columns with xi_c inferred; mode 2: V = I) -> in mode 1 the Sec. 6.2
+    columns with xi_c inferred; mode 2: V = I) -> in mode 1, on request, the Sec. 6.2
     whitening check -> the photometry of Sec. 5.6 with the physical flux
-    variance and the fitted-scene bias through ``difference_bias`` -> the
-    Monte Carlo of Sec. 5.7 -> the bias cap of Sec. 6.3 (opt-in).  The
+    variance and the fitted-scene bias diagnostic through ``difference_bias`` -> on request the
+    fitted-scene bias noise -> on request the
+    Monte Carlo of Sec. 5.7 -> the optional bias-cap sweep (beyond the paper).  The
     adopted position is the target's catalogue position (the tile centre)
     unless ``x0_plane`` (or ``cfg.x0_plane`` / ``cfg.x0_sky``) is given.
-    Products are written as each is complete, the summary at the end or
-    at a failed step.  Returns the summary (also
+    Products are written as each is complete; the summary is checkpointed
+    at every step and closed at the end or at a failed step.  Returns the summary (also
     written), with the in-memory handles ``_model`` and
     ``_target_exposure``.
 
     Paper
     -----
     Sec. 5 (sec:computation), Matrix-Free Computation.
-      references  the reference exposures R_i, i over \mathcal A     Eq. 13 (eq:R-finite)
+      references  the reference exposures a \in \mathcal A, with pixel values R_i,
+                  i = 1..N_R                              Eq. 13 (eq:R-finite)
       target      the science exposure b, S_\ell                     Eq. 14 (eq:S)
       x0_plane    the adopted transient position \check\xv_{\star,b}
                                                           Eq. 15 (eq:joint-adopted-template)
@@ -447,29 +461,33 @@ def run_reference_only(
                   W1 columns of \mathcal C     Eqs. 143 (eq:sampled-kernel),
                                                146 (eq:delivered-difference)
       whitening check  the columns of \mathscr E at a pixel sample (mode 1)
-                                                          Eq. 156 (eq:wc-whitening-error)
+                                                          Eq. 157 (eq:wc-whitening-error)
       photometry  \omega^\bullet and \mathscr G^\bullet_b from the transformed triplet and the
                   photometric columns, the flux \widehat F_b and its variance by one action
                   of \Delta^\bullet (P5)   Eqs. 148 (eq:transformed-triplet),
                   149 (eq:photometric-columns), 150 (eq:local-weight),
-                  152 (eq:computable-flux), 154 (eq:computable-flux-variance)
-      difference_bias  \mu^\bullet(\widehat f)=\mathcal V^\bullet B(\delta-P)\widehat f
-                  Eq. 41 (eq:gls-residual-operator), Eq. 42 (eq:difference-conditional-mean);
+                  152 (eq:computable-flux), 154 (eq:computable-flux-variance);
+                  zeta  the S/N retention of Sec. 5.6, Eq. 155 (eq:computable-snr) over
+                  Eq. 56 (eq:ideal-reference-snr) under V = \mathcal V^\bullet, as in
+                  Eq. 57 (eq:snr-retention) / Eq. 102 (eq:joint-snr-retention);
+                  information  1/Var of Eq. 154
+      difference_bias  \mu^\bullet(\widehat f)=\mathcal V^\bullet B(\delta-P)\widehat f,
+                  a fitted-scene diagnostic (beyond the paper; does not measure the true bias)
+                  of Eq. 41 (eq:gls-residual-operator) and Eq. 42 (eq:difference-conditional-mean);
                   \delta-P in the closed form (\lambda H_\lambda^{-1})^{k+1} (k + 1 ridged
                   solves; avoids cancellation in Q(H\widehat f)-\widehat f of
                   Sec. 5.6 (sec:computable-photometry) at loose tolerances)
-      bias rows   \mathscr B^\bullet_b(\widehat f)=\Re[(\omega^\bullet)^*\mu^\bullet(\widehat f)]
-                                                          Eq. 153 (eq:computable-flux-bias)
+      bias rows   \mathscr B^\bullet_b(\widehat f)=\Re[(\omega^\bullet)^*\mu^\bullet(\widehat f)],
+                  a fitted-scene diagnostic of Eq. 153 (eq:computable-flux-bias) (beyond the paper;
+                  does not measure the true bias)
       variance_mc  the Monte Carlo variance map of D^\bullet and the flux variance of the
                   production weight                               Sec. 5.7 (sec:monte-carlo)
-      bias_cap    \mathcal R over sampled tile positions, with V (opt-in)
-                                                                  Eq. 157 (eq:psc-definition)
-    Beyond the paper: the fitted scene \widehat f in place of f in the bias rows and in
-      ``difference_bias``; mode 2 (V = I, `whitening.IdentityTransform`); the
+    Beyond the paper: the fitted scene \widehat f in place of f in the ``bias_fitted_scene`` rows
+      and in ``difference_bias`` (a diagnostic; does not measure the true bias); the optional
+      point-source residual sweep (`bias_cap`) and its local sample around the adopted position
+      (`residual_local_sample`); mode 2 (V = I, `whitening.IdentityTransform`); the
       detection map and its complete-response scores (`undula.detection`),
-      ``whitened_background_std``, the native statistics block, the reference residuals,
-      and the local sample of the ratio of Eq. 157 around the adopted position
-      (``residual_local_sample``).
+      ``whitened_background_std``, the native statistics block and the reference residuals.
     """
     _check_workflow_observations(references, target)
     _show_banner_once()
@@ -485,10 +503,10 @@ def run_reference_only(
             _require_wcs_type(cfg)
             tile, _ = _tile(cfg, target.path)
             modes = ModeSet(L=cfg.L, cutoff=cfg.cutoff)
-            plane_sr = (tile.pixel_scale * np.pi / (180.0 * 3600.0)) ** 2
+            plane_sr = (tile.plane_scale * np.pi / (180.0 * 3600.0)) ** 2
             cutout = cfg.L - 2 * cfg.cutout_margin
             logger.info('tile L=%d (%.2f"), scale %.5f"/px, PA %.3f; %d modes', cfg.L,
-                        cfg.L * tile.pixel_scale, tile.pixel_scale, tile.position_angle,
+                        cfg.L * tile.plane_scale, tile.plane_scale, tile.position_angle,
                         modes.n_band)
             jobs = ([(target, tile, cutout, "science")]
                     + [(spec, tile, None, "reference") for spec in references])
@@ -520,9 +538,9 @@ def run_reference_only(
                 reference=[i["file"] for i in infos[1:]],
                 exposures=infos,
                 stamp_sums=_stamp_sum_check(infos),
-                tile=dict(L=cfg.L, scale_arcsec=tile.pixel_scale,
+                tile=dict(L=cfg.L, scale_arcsec=tile.plane_scale,
                           position_angle=tile.position_angle, cutoff=cfg.cutoff,
-                          n_modes=int(modes.n_band), plane_pixel_sr=plane_sr,
+                          n_modes=int(modes.n_band), plane_unit_sr=plane_sr,
                           science_cutout=[ny, nx]))
         with out.step("header"):
             out.header = _header(S, tile, cfg, {"CONSTR": "reference-only"}, info_s)
@@ -587,15 +605,16 @@ def run_joint(
     over every science exposure,
     profiling the adopted template triplet (R2, R4; S6) -> native
     difference (R3) -> the flow of `run_reference_only` from the delivered
-    difference on (mode 1: kernels from C_J, the whitening check including
+    difference on (mode 1: kernels from C_J, on request the whitening check including
     the transient pixel; mode 2: V = I) -> the leverage score of Sec. 6.1
-    -> the bias cap of Sec. 6.3 (opt-in).  Products are written as each is
-    complete, the summary at the end or at a failed step.
+    -> the optional bias-cap sweep (beyond the paper).  Products are written as each is
+    complete; the summary is checkpointed at every step and closed at the end or at a failed step.
 
     Paper
     -----
     Sec. 5 (sec:computation), Matrix-Free Computation.
-      references  the reference exposures R_i, i over \mathcal A     Eq. 13 (eq:R-finite)
+      references  the reference exposures a \in \mathcal A, with pixel values R_i,
+                  i = 1..N_R                              Eq. 13 (eq:R-finite)
       sciences    the science exposures of the fit, b over \mathcal B, each with its
                   adopted template triplet T_{\ell c}   Eq. 17 (eq:joint-tangent-columns),
                                                         Eq. 19 (eq:S-extended)
@@ -614,30 +633,35 @@ def run_joint(
                   kernels sampled from W2 columns of \mathcal C_{\rm J}
                   Eqs. 143 (eq:sampled-kernel), 146 (eq:delivered-difference)
       whitening check  the columns of \mathscr E_{\rm J}, the transient pixel included
-                  (mode 1)                                Eq. 156 (eq:wc-whitening-error)
+                  (mode 1)                                Eq. 157 (eq:wc-whitening-error)
       photometry  \omega^\bullet_{\rm J} and \mathscr G^\bullet_{{\rm J},b}, the flux and its
                   variance by one action of \Delta^\bullet_{\rm J} (P6)
                   Eqs. 148 (eq:transformed-triplet), 149 (eq:photometric-columns),
                   150 (eq:local-weight), 152 (eq:computable-flux),
-                  154 (eq:computable-flux-variance)
+                  154 (eq:computable-flux-variance);
+                  zeta  the S/N retention of Sec. 5.6, Eq. 155 (eq:computable-snr) over
+                  Eq. 56 (eq:ideal-reference-snr) under V = \mathcal V^\bullet_{\rm J}, as in
+                  Eq. 57 (eq:snr-retention) / Eq. 102 (eq:joint-snr-retention);
+                  information  1/Var of Eq. 154
       difference_bias  \mu^\bullet_{\rm J}(\widehat f)=\mathcal V^\bullet_{\rm J}B(\delta-P_{\rm J})
-                  \widehat f   Eq. 91 (eq:joint-residual-operator),
-                               Eq. 93 (eq:joint-difference-mean);
+                  \widehat f, a fitted-scene diagnostic (beyond the paper; does not measure the
+                  true bias) of Eq. 91 (eq:joint-residual-operator) and
+                  Eq. 93 (eq:joint-difference-mean);
                   \delta-P_{\rm J} in the closed form (\lambda H_{{\rm J},\lambda}^{-1})^{k+1}
                   (avoids cancellation in Q_{\rm J}(H_{\rm J}\widehat f)-\widehat f of
                   Sec. 5.6 (sec:computable-photometry) at loose tolerances)
-      bias rows   \mathscr B^\bullet_{{\rm J},b}(\widehat f)    Eq. 153 (eq:computable-flux-bias)
+      bias rows   \mathscr B^\bullet_{{\rm J},b}(\widehat f), a fitted-scene diagnostic of
+                  Eq. 153 (eq:computable-flux-bias) (beyond the paper; does not measure the true
+                  bias)
       variance_mc  the Monte Carlo of Sec. 5.7 (sec:monte-carlo), each science draw used in
                   the fit and in the difference
-      leverage    \mathscr L_b of the differenced exposure       Eq. 155 (eq:mc-leverage)
-      bias_cap    \mathcal R_{\rm J} over sampled tile positions, with V (opt-in)
-                                                                  Eq. 157 (eq:psc-definition)
-    Beyond the paper: the fitted scene \widehat f in place of f in the bias rows and in
-      ``difference_bias``; mode 2 (V = I, `whitening.IdentityTransform`); the
+      leverage    \mathscr L_b of the differenced exposure       Eq. 156 (eq:mc-leverage)
+    Beyond the paper: the fitted scene \widehat f in place of f in the ``bias_fitted_scene`` rows
+      and in ``difference_bias`` (a diagnostic; does not measure the true bias); the optional
+      point-source residual sweep (`bias_cap`) and its local sample around the adopted position
+      (`residual_local_sample`); mode 2 (V = I, `whitening.IdentityTransform`); the
       detection map and its complete-response scores (`undula.detection`),
-      ``whitened_background_std``, the native statistics block, ``model_at_x0``, and the
-      local sample of the ratio of Eq. 157 around the adopted position
-      (``residual_local_sample``).
+      ``whitened_background_std``, the native statistics block and ``model_at_x0``.
     """
     target_index = _check_workflow_observations(references, target, sciences)
     _show_banner_once()
@@ -653,7 +677,7 @@ def run_joint(
             _require_wcs_type(cfg)
             tile, _ = _tile(cfg, target.path)
             modes = ModeSet(L=cfg.L, cutoff=cfg.cutoff)
-            plane_sr = (tile.pixel_scale * np.pi / (180.0 * 3600.0)) ** 2
+            plane_sr = (tile.plane_scale * np.pi / (180.0 * 3600.0)) ** 2
             cutout = cfg.L - 2 * cfg.cutout_margin
             positions, pos_rec = _adopted_positions(cfg, tile, n_sci=len(sciences), required=True)
             jobs = ([(spec, tile, None, "reference") for spec in references]
@@ -682,9 +706,9 @@ def run_joint(
                 science=[i["file"] for i in sci_infos],
                 exposures=infos + sci_infos,
                 stamp_sums=_stamp_sum_check(infos + sci_infos),
-                tile=dict(L=cfg.L, scale_arcsec=tile.pixel_scale,
+                tile=dict(L=cfg.L, scale_arcsec=tile.plane_scale,
                           position_angle=tile.position_angle, cutoff=cfg.cutoff,
-                          n_modes=int(modes.n_band), plane_pixel_sr=plane_sr,
+                          n_modes=int(modes.n_band), plane_unit_sr=plane_sr,
                           science_cutout=[ny, nx]))
         x_adopted = (np.asarray(positions, float) if np.ndim(positions) == 1
                      else np.asarray(positions, float)[b_target])
@@ -715,13 +739,13 @@ def run_joint(
             valid = S_target.mask.reshape(ny, nx)
             products, stats = _common_products_and_stats(cfg, diff, S_target, tile, valid,
                                                          (ny, nx))
-        term = getattr(diff, "weighted_science_exposure", None)
+        member = getattr(diff, "weighted_science_exposure", None)
         x0_cat = np.array([cfg.L / 2.0, cfg.L / 2.0])
         summary.update(
-            nuisance=(list(term.columns) if term is not None else None),
+            triplet_columns=(list(member.columns) if member is not None else None),
             x0=dict(plane=np.asarray(x_adopted, float).tolist(), catalog_plane=x0_cat.tolist(),
                     offset_from_catalog_mas=float(np.hypot(*(np.asarray(x_adopted) - x0_cat)))
-                    * tile.pixel_scale * 1000,
+                    * tile.plane_scale * 1000,
                     positions=pos_rec),
             native_difference=stats)
         for name, arr in products.items():
@@ -740,3 +764,17 @@ def run_joint(
         _finish(out, model, T0)
         summary["_model"] = model  # in-memory handle, not written
         return summary
+
+
+def __getattr__(name):
+    if name == "probe_local_covariance":
+        raise AttributeError(
+            "undula.workflow.probe_local_covariance was renamed to "
+            "undula.workflow.sample_window_kernels"
+        )
+    if name == "LocalCovariance":
+        raise AttributeError(
+            "undula.workflow.LocalCovariance was renamed to "
+            "undula.workflow.WindowKernels"
+        )
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

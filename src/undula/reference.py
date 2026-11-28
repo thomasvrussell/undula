@@ -1,6 +1,5 @@
 """The reference-only construction: fitting the static scene to the
-reference exposures (paper Secs. 3.2 and 3.6, computed as in Sec. 5.3;
-the bias cap of Sec. 6.3).
+reference exposures (paper Secs. 3.2 and 3.6, computed as in Sec. 5.3).
 
 `fit_reference` solves the weighted normal equation
 
@@ -76,11 +75,11 @@ DEFAULT_SOLVE_TOL = 1e-8
 #: Error message for the removed ``SceneModel.bias_certificate``.
 _BIAS_CERTIFICATE_ARCHIVED = (
     "SceneModel.bias_certificate was removed: it returned the operator "
-    "norm ||B (delta - P)||_2 at V = I, a "
-    "bound over unrestricted scenes with no counterpart in the paper.  The paper's "
-    "bias cap is SceneModel.worst_point_source_residual(science, transform=V) "
-    "(Sec. 6.3, Eq. \"psc-definition\", with the adopted science-side "
-    "transformation V).")
+    "norm ||B (delta - P)||_2 at V = I, a bound over unrestricted scenes "
+    "with no counterpart in the paper.  This package's point-source "
+    "residual sweep (beyond the paper) is "
+    "SceneModel.worst_point_source_residual(science, transform=V) with "
+    "the adopted science-side transformation V.")
 
 
 @dataclass(frozen=True)
@@ -150,11 +149,11 @@ class SceneFitConfig:
               i.e. the paper's lambda (an absolute scalar in Eq.
               "static-ridged-normal-matrix") quoted relative to the mean
               diagonal of the normal matrix -- this package's convention
-              (the demonstration sections of the paper, still being
-              revised, quote their values under this reading); default
-              1e-6.  The defaults (ridge 1e-6, refine 1) are the settings
-              the JWST demonstration currently uses; the Roman
-              demonstration passes its own values explicitly.
+              (the convention of the paper's demonstration sections);
+              default 0.004 (the relative ridge of the paper's
+              reference-only demonstrations, with k = 1: Sec. 7.2
+              (sec:roman-example) and Sec. 8.2 (sec:jwst-position); the
+              joint demonstrations use 0.0063).
               ``ridge=0`` switches the regularization off: the EXACT
               choice of Section 3.2, Q_+ = H^+ of Eq. "scene-estimator"
               (joint: Q_{J,+} = H_J^+ of Eq. "joint-scene-solution"),
@@ -173,7 +172,7 @@ class SceneFitConfig:
               SceneModel.residual_filter), and the bias cap vanishes
               exactly when the existence condition holds.
     refine  : the number k of refinement steps of Eq.
-              "static-refinement" (default 1, the JWST setting).  Each
+              "static-refinement" (default 1, the k of both demonstrations).  Each
               step pushes the shrinkage factor
               phi_{lam,k,r} = 1 - (lam/(s_r+lam))^(k+1) of Eq.
               "regularized-shrinkage-factor" closer to one on every
@@ -243,13 +242,14 @@ class SceneFitConfig:
               Eq. 29 (eq:scene-estimator) (joint Eq. 80 (eq:joint-scene-solution))
       refine  k, the number of refinement steps Eq. 31 (eq:static-refinement) (joint
               Eq. 82 (eq:joint-refinement))
-    Beyond the paper: the relative ridge (the paper takes \lambda as a given absolute scalar); tol,
-      maxiter and allow_unconverged, the CG stopping rule (the paper names the CG method but no
-      tolerance); the NUFFT settings nufft_* (the type-1 and type-2 NUFFTs of
-      Sec. 5.2 (sec:response-actions) carry no stated accuracy).
+    Beyond Secs. 2-6, which take \lambda as an absolute scalar: the relative ridge, the convention
+      of the paper's demonstration sections; tol, maxiter and allow_unconverged, the CG stopping
+      rule (Secs. 2-6 name the CG method but no tolerance); the NUFFT settings
+      nufft_* (the type-1 and type-2 NUFFTs of Sec. 5.2 (sec:response-actions) carry no stated
+      accuracy).
     """
 
-    ridge: float = 1e-6
+    ridge: float = 0.004
     refine: int = 1
     tol: float = 1e-9
     maxiter: int = 1000
@@ -320,7 +320,7 @@ class SceneModel:
     Attributes
     ----------
     modes        : the ModeSet.
-    coefficients : fitted scene coefficient grid f_{lam,k}
+    coefficients : fitted scene coefficient grid f-hat_{lam,k}
                    (host complex (side, side)).
     lam          : absolute ridge lambda actually applied.
     refine       : refinement count k.
@@ -368,8 +368,9 @@ class SceneModel:
     residual).  Its default ``None`` means ``DEFAULT_SOLVE_TOL`` = 1e-8
     on the double-precision model.
 
-    Removed: ``bias_certificate`` (the paper's bias cap is
-    `worst_point_source_residual`).  Reading it raises AttributeError.
+    Removed: ``bias_certificate`` (this package's bias-cap diagnostic,
+    beyond the paper, is `worst_point_source_residual`).  Reading it
+    raises AttributeError.
 
     Paper
     -----
@@ -430,8 +431,9 @@ class SceneModel:
 
     @property
     def bias_certificate(self):
-        """Removed: reading it raises AttributeError pointing to the
-        paper's bias cap, `worst_point_source_residual`."""
+        """Removed: reading it raises AttributeError pointing to this
+        package's bias-cap sweep (`worst_point_source_residual`, beyond
+        the paper)."""
         raise AttributeError(_BIAS_CERTIFICATE_ARCHIVED)
 
     # -- convergence bookkeeping -----------------------------------------
@@ -591,8 +593,8 @@ class SceneModel:
           H_{\alpha\beta}h^\beta
             =A_{i\alpha}^*(\widetilde\Sigma^{-1})^{ij}\bigl(A_{j\beta}h^\beta\bigr),
           (H_{\rm J})_{\alpha\beta}h^\beta=H_{\alpha\beta}h^\beta
-            +\sum_{\mathcal{b}\in\mathcal B}B_{\ell\alpha}^*(\mathcal{b})\,
-            \mathcal M^{\ell m}(\mathcal{b})\bigl[B_{m\beta}(\mathcal{b})h^\beta\bigr]
+            +\sum_{\mathscr b\in\mathcal B}B_{\ell\alpha}^*(\mathscr b)\,
+            \mathcal M^{\ell m}(\mathscr b)\bigl[B_{m\beta}(\mathscr b)h^\beta\bigr]
         """
         return self._normal.apply(coeff)
 
@@ -639,13 +641,12 @@ class SceneModel:
         class docstring (1e-8); ``maxiter`` per round (default `_budget`).
         Returns (Q v, total CG iterations).
 
-        One map: with v = rho_oslash and the fit's ``tol`` and
-        ``maxiter`` this is the fit's computation, so the fit equals
-        ``q_apply(rho)`` at any tolerance, not only at a tight one
+        One-map consistency: with v = rho_oslash and the fit's ``tol``
+        and ``maxiter`` this is the fit's computation, so the fit equals
+        ``q_apply(rho)`` at ANY tolerance, not only at a tight one
         (unlike summing the power series term by term, whose later solves
-        never correct earlier CG error).  Each refinement increment's
-        right-hand side is formed from the preceding round's true
-        residual, avoiding an extra application of H per round.
+        do not correct earlier CG error).  Each round's increment right-hand
+        side is formed directly from the preceding round's true residual.
 
         Q_{lam,k} = H_lam^{-1} sum_{iota<=k} (lam H_lam^{-1})^iota (Eq.
         "regularized-reconstruction"; joint Eq. "joint-solution-map") is
@@ -689,8 +690,8 @@ class SceneModel:
         Formula, Eq. 122 (eq:solution-map-action):
           Q_{\oslash,\lambda,k}^{\alpha\beta}g_\beta
             =\widehat f_{\oslash,\lambda,k}^{\,\alpha}\Bigr|_{\rho_{\oslash}\to g}
-        Beyond the paper: the stopping rule (see `solve.ridged_solve`): the
-          paper names the CG method but no tolerance.
+        Beyond the paper: the stopping rule (see `solve.ridged_solve`):
+          Secs. 2-6 name the CG method but no tolerance.
         """
         tol = self._solve_tol(tol, "q_apply")
         k = self.refine if k is None else int(k)
@@ -736,8 +737,8 @@ class SceneModel:
         Formula, Eq. 122 (eq:solution-map-action):
           Q_{\oslash,\lambda,k}^{\alpha\beta}g_\beta
             =\widehat f_{\oslash,\lambda,k}^{\,\alpha}\Bigr|_{\rho_{\oslash}\to g}
-        Beyond the paper: the stopping rule (see `solve.ridged_solve`): the
-          paper names the CG method but no tolerance.
+        Beyond the paper: the stopping rule (see `solve.ridged_solve`):
+          Secs. 2-6 name the CG method but no tolerance.
         """
         tol = self._solve_tol(tol, "q_apply_many")
         k = self.refine if k is None else int(k)
@@ -778,9 +779,9 @@ class SceneModel:
         -----
         Sec. 5.6 (sec:computable-photometry), Photometry: the static-scene bias of
           Eq. 153 (eq:computable-flux-bias).
-          coeff    a static scene f^\beta (the fitted \widehat{f}_\oslash for the workflow's bias
-                   image; a unit point source \vartheta^\beta(\bm{x}) of Eq. 10 (eq:scenespace) for
-                   the bias cap)
+          coeff    a static scene f^\beta (the fitted \widehat{f}_\oslash for the workflow's
+                   fitted-scene bias diagnostic; a unit point source \vartheta^\beta(\bm{x}) of
+                   Eq. 10 (eq:scenespace) for the package's bias-cap diagnostic)
           k        k, default the fit's
           returns  (\delta^\alpha{}_\beta-P^\alpha{}_\beta)f^\beta=-\mathcal{E}^\alpha(f), minus
                    the conditional-mean reconstruction error Eq. 38 (eq:gls-mean-error) (joint
@@ -824,13 +825,10 @@ class SceneModel:
         r"""The residual filter delta - P applied to a BATCH of
         coefficient grids ``coeffs`` (leading axis M), in lockstep
         through the batched normal application -- the `residual_filter`
-        chain run in lockstep on a batch, used to propagate batches of
-        right-hand sides (such as the noise draws of a `NoiseEnsemble`
-        or multi-column solves). Returns (filtered coeffs, total
-        iterations). At lam = 0 each grid gets
-        the null-space projection of `residual_filter`.  Every solve is
-        checked and recorded, per column; ``tol`` as in
-        the class docstring.
+        chain run in lockstep on a batch.  Returns (filtered coeffs,
+        total iterations).  At lam = 0 each grid gets the null-space
+        projection of `residual_filter`.  Every solve is checked and
+        recorded, per column; ``tol`` as in the class docstring.
 
         Paper
         -----
@@ -903,9 +901,8 @@ class SceneModel:
     def point_source_residual(self, science, positions, k=None,
                               tol=None, maxiter=None, transform=None, *,
                               return_convergence=False, batch=None):
-        r"""Per-position point-source residual ratios of the difference
-        image -- the ratio inside the bias cap of paper Sec. 6.3, Eq.
-        "psc-definition":
+        r"""Per-position point-source residual ratios of the delivered
+        difference image (beyond the paper):
 
             ratio(x) = || V B (delta - P) vartheta(x) ||_2
                        / || V B vartheta(x) ||_2,
@@ -914,8 +911,7 @@ class SceneModel:
         vector (Eq. "scenespace"; `ModeSet.point_source`), C =
         V B (delta - P) the residual static-scene response of Eq.
         "gls-residual-operator", and V the adopted science-side
-        transformation of this product, passed as ``transform`` -- the
-        paper's definition and the only one the package evaluates: the
+        transformation of this product, passed as ``transform``: the
         residual a unit point source at x leaves in the DELIVERED
         difference image as a fraction of its own delivered amplitude.
         V acts on the valid science pixels (Sec. 2 excludes flagged pixels
@@ -926,26 +922,26 @@ class SceneModel:
         ``transform.apply``, which changes nothing for the scene-independent
         whitening (it zeroes flagged pixels itself) and makes the identity
         transform of mode 2 the paper's V = I over the valid pixels.  The
-        maximum over the
-        sampled positions is the bias cap R-script_oslash of Eq.
-        "psc-definition" (oslash omitted here, J on a JointSceneModel).
+        maximum over the sampled positions is this package's bias cap
+        (`worst_point_source_residual`, beyond the paper).
         At ridge = 0 the residual filter is the projector I - H^+ H of
         the exact choice (see `residual_filter`), so the ratio vanishes
         at every position exactly when the existence condition
         Null(A) subset Null(B) holds.  The ratio is the limiting case of
-        the whole static-scene flux concentrated into a point source
-        (Sec. 6.3); it measures amplitude leakage, not a signed flux
-        fraction.  Scene independent: computable from the responses, the
-        reconstruction and the adopted whitening alone.
+        the whole static-scene flux concentrated into a point source; it
+        measures amplitude leakage, not a signed flux fraction.  Scene
+        independent: computable from the responses, the reconstruction and
+        the adopted whitening alone.
 
-        ``transform`` is required: the ratio is defined only for the
-        delivered difference (pass `IdentityTransform` to declare V = I).
+        ``transform`` is REQUIRED: the diagnostic exists only for the
+        delivered difference, the paper's final product (evaluating the
+        ratio at V = I over valid pixels beside a whitened product is not
+        a valid certificate).
 
         On a `JointSceneModel` the filter acts with H_J (the joint
         residual response C_J of Eq. "joint-residual-operator", with
-        V_J-bullet); the ratio, its sweep
-        (`worst_point_source_residual`) and its reading are otherwise
-        identical for the two constructions, as Sec. 6.3 defines them.
+        V_J-bullet); the ratio, its sweep (`worst_point_source_residual`)
+        and its reading are otherwise identical for the two constructions.
         Near coincidence with the transient the joint filter can leave
         a larger residual than far from it -- the template-deflated
         science pixels constrain a coincident static source least --
@@ -991,27 +987,24 @@ class SceneModel:
 
         Paper
         -----
-        Sec. 6.3 (sec:bias-cap), A Bias Cap for the Difference Image.
+        Sec. 3.6 (sec:exact-and-regularized-bias), Unbiasedness and Regularization.
           science    the science response B_{\ell\alpha} of exposure b Eq. 12 (eq:row), on its
                      valid pixels (Sec. 2 (sec:model) excludes flagged pixels)
           positions  \bm{x} \in \mathcal{T}_L, where the unit point source \vartheta^\alpha(\bm{x})
                      of Eq. 10 (eq:scenespace) sits
-          transform  V = \mathcal{V}^\bullet_\oslash, the adopted whitening (mode 1), or the
-                     identity transform (mode 2, V = I declared)
-          returns    the ratio inside the maximum of Eq. 157 (eq:psc-definition) at each position,
-                     with C_\oslash of Eq. 41 (eq:gls-residual-operator) (joint
+          transform  V = \mathcal{V}^\bullet_\oslash, the adopted whitening (mode 1)
+                     Eq. 142 (eq:adopted-whitening-action), or the identity transform (mode 2,
+                     V = I declared)
+          C_\oslash  the residual static-scene response Eq. 41 (eq:gls-residual-operator) (joint
                      Eq. 91 (eq:joint-residual-operator)) at V = \mathcal{V}^\bullet_\oslash; its
-                     factor \delta - P_\oslash is `residual_filter`.  At ridge 0 the ratio vanishes
-                     at every position exactly when Eq. 26 (eq:null-inclusion) holds (joint
+                     factor \delta - P_\oslash is `residual_filter`.  At ridge 0 the residual
+                     vanishes at every position iff Eq. 26 (eq:null-inclusion) holds (joint
                      Eq. 107 (eq:joint-exact-cancellation-condition))
-        Formula, Eq. 157 (eq:psc-definition):
-          \mathcal R_{\oslash}:=\max_{\bm x\in\mathcal T_L}
-            \frac{\bigl\|(C_{\oslash})_{p\alpha}\vartheta^\alpha(\bm x)\bigr\|_2}
-            {\bigl\|(\mathcal V^\bullet_{\oslash})_p{}^\ell B_{\ell\alpha}
-            \vartheta^\alpha(\bm x)\bigr\|_2}
-        Beyond the paper: mode 2 (the identity transform, V = I declared: the native difference is
-          then the delivered one; an implementation option the paper does not advertise) evaluates
-          the same ratio with V = I.
+        Beyond the paper: the per-position point-source residual ratio
+          \bigl\|(C_{\oslash})_{p\alpha}\vartheta^\alpha(\bm x)\bigr\|_2 /
+          \bigl\|V_p{}^\ell B_{\ell\alpha}\vartheta^\alpha(\bm x)\bigr\|_2 itself and its
+          sweep maximum (`worst_point_source_residual`), together with mode 2 (the identity
+          transform, V = I declared).
         """
         from .operators import ResponseOperator
 
@@ -1102,19 +1095,17 @@ class SceneModel:
                                     n_sub=None, margin=None, k=None,
                                     tol=None, maxiter=None, transform=None, *,
                                     return_convergence=False):
-        r"""The bias cap R-script_oslash of paper Sec. 6.3 (Eq.
-        "psc-definition"): the maximum of `point_source_residual` over
-        positions across the tile T_L that the science exposure covers --
-        "estimated from sampled positions in practice".  The sweep rule is
-        this package's: the residual is
+        r"""This package's bias cap (beyond the paper): the maximum of
+        `point_source_residual` over sampled positions across the tile T_L
+        that the science exposure covers.  The sweep rule is this package's:
+        the residual is
         band limited in the source position, so a sub-pixel grid finer
         than 1/(2 nu_c) samples it without aliasing, and in practice
         the sub-pixel phase dominates, so a sub-pixel sweep repeated at
         field points spread over the whole tile suffices.  The maximum
         over the sampled positions is a LOWER bound on the maximum over
         the continuous covered part of the tile (no peak interpolation is
-        done); the demonstration sections read their sampled values the
-        same way (moving text).
+        done).
 
         Coverage.  The maximum runs over the sweep positions the science
         exposure covers: a position x counts when the inverse map of the
@@ -1137,12 +1128,10 @@ class SceneModel:
         establish coverage for a rotated footprint, so coverage is checked
         here whatever the margin.
 
-        The field points: per axis the
-        n midpoints of n equal cells of [margin, L - margin], i.e.
-        margin + (j + 1/2)(L - 2 margin)/n, j = 0 .. n-1; with the default
-        margin 0 they cover the whole tile as Eq. "psc-definition" takes
-        its maximum over T_L, and a single field point sits at the tile
-        centre L/2.
+        The field points: per axis the n midpoints of n equal cells of
+        [margin, L - margin], i.e. margin + (j + 1/2)(L - 2 margin)/n,
+        j = 0 .. n-1; with the default margin 0 they cover the whole tile
+        T_L, and a single field point sits at the tile centre L/2.
 
         n_field : field points per axis, an int or an (nx, ny) pair
                   (default 3, i.e. 3 x 3).
@@ -1154,13 +1143,12 @@ class SceneModel:
                   (default 0, the whole tile).  It only shapes the sweep
                   region; positions the science exposure does not cover
                   are left out whatever the margin (see Coverage).
-        transform : the adopted science-side transformation, required as
-                  in `point_source_residual` (the cap is
-                  Eq. "psc-definition" with the transformation of the
-                  delivered difference, Sec. 6.3; None raises ValueError):
-                  the frozen scene-independent whitening V-bullet (mode 1)
-                  or the identity transform of mode 2, whose cap is then
-                  Eq. "psc-definition" at V = I.  Its name is recorded
+        transform : the adopted science-side transformation, REQUIRED as
+                  in `point_source_residual` (the cap uses the
+                  transformation of the delivered difference; None
+                  raises ValueError): the frozen scene-independent whitening
+                  V-bullet (mode 1) or the identity transform of mode 2
+                  (V = I declared).  Its name is recorded
                   (``transform_name``: ``transform.name`` when it has one,
                   "scene-independent-whitening" or "identity", else its
                   class name).
@@ -1169,12 +1157,11 @@ class SceneModel:
                   sweep's solves to the return (as in
                   `point_source_residual`).
 
-        Deterministic and data independent: computable from the
-        observing plan, the instrument model and the frozen whitening
+        Deterministic and data independent: computable from the observing
+        plan, the instrument model and the frozen whitening
         alone, before any pixel value of the science exposure is used (the
         coverage reads the science geometry and its valid-pixel mask only).
-        The same sweep serves both constructions,
-        as Sec. 6.3 defines the cap for both (on a `JointSceneModel`
+        The same sweep serves both constructions (on a `JointSceneModel`
         the ratios are those of the joint residual response C_J); the
         curve against separation stays available as
         `residual_vs_separation`.
@@ -1195,27 +1182,17 @@ class SceneModel:
 
         Paper
         -----
-        Sec. 6.3 (sec:bias-cap), A Bias Cap for the Difference Image.
+        Sec. 3.6 (sec:exact-and-regularized-bias), Unbiasedness and Regularization.
           science    the science response B_{\ell\alpha} of exposure b Eq. 12 (eq:row)
-          n_field, n_sub, margin
-                     the sampled positions \bm{x} \in \mathcal{T}_L: field points over the tile,
-                     sub-pixel phases at each
-          transform  V = \mathcal{V}^\bullet_\oslash, the adopted whitening (mode 1), or the
-                     identity transform (mode 2, V = I declared)
-          returns    \mathcal{R}_\oslash as the maximum over the sampled positions the science
-                     exposure covers (a lower bound on the maximum over the continuous covered
-                     part of the tile), its position and the per-position ratios
-                     Eq. 157 (eq:psc-definition)
-        Formula, Eq. 157 (eq:psc-definition):
-          \mathcal R_{\oslash}:=\max_{\bm x\in\mathcal T_L}
-            \frac{\bigl\|(C_{\oslash})_{p\alpha}\vartheta^\alpha(\bm x)\bigr\|_2}
-            {\bigl\|(\mathcal V^\bullet_{\oslash})_p{}^\ell B_{\ell\alpha}
-            \vartheta^\alpha(\bm x)\bigr\|_2}
-        Beyond the paper: the sampling rule (n_field midpoints per axis over [margin, L - margin],
-          n_sub = ceil(2 nu_c) + 1 sub-pixel phases per axis; the paper says only that the cap is
-          estimated from sampled positions in practice); the coverage rule (the
-          maximum runs over the sampled positions on the valid science pixels, where Eq. 157
-          writes it over \mathcal{T}_L); and mode 2, which takes the same maximum at V = I.
+          transform  V = \mathcal{V}^\bullet_\oslash, the adopted whitening (mode 1)
+                     Eq. 142 (eq:adopted-whitening-action), or the identity transform (mode 2,
+                     V = I declared)
+        Beyond the paper: this bias-cap diagnostic itself -- the maximum of
+          `point_source_residual` over sampled positions \bm{x} \in \mathcal{T}_L that the science
+          exposure covers (a lower bound on the maximum over the continuous covered part of the
+          tile) -- together with the sampling rule (n_field midpoints per axis over
+          [margin, L - margin], n_sub = ceil(2 nu_c) + 1 sub-pixel phases per axis), the coverage
+          rule, and mode 2 (V = I).
         """
         _require_transform(transform, "worst_point_source_residual")
         tol = self._solve_tol(tol, "worst_point_source_residual")
@@ -1288,15 +1265,16 @@ class SceneModel:
                                n_angle=8, k=None, tol=None,
                                maxiter=None, transform=None, *,
                                return_convergence=False):
-        r"""A diagnostic curve beyond the paper: the per-position ratio
-        of Eq. "psc-definition" as a function of the separation between
+        r"""A diagnostic curve beyond the paper: `point_source_residual`
+        as a function of the separation between
         the point source and the transient at ``x_adopted`` (the
         paper's x-check_{*,b}).  For each separation, ``n_angle``
         positions on the circle of that radius around ``x_adopted`` are
         evaluated; the worst and the mean over angles are returned.
 
         The reported scalar for either construction is the sweep
-        maximum of `worst_point_source_residual`; this curve is the
+        maximum of `worst_point_source_residual` (also beyond the paper);
+        this curve is the
         optional look at how a `JointSceneModel` behaves near
         coincidence (the joint rescue at moderate separations and its
         boundary at the transient; joint residual response C_J of Eq.
@@ -1312,16 +1290,15 @@ class SceneModel:
 
         Paper
         -----
-        Sec. 6.3 (sec:bias-cap), A Bias Cap for the Difference Image.
+        Sec. 4.5 (sec:joint-differencing), Unbiasedness and Regularization.
           x_adopted  \check{\bm{x}}_{\star,b}, the adopted transient position
                      Eq. 15 (eq:joint-adopted-template)
-          transform  V = \mathcal{V}^\bullet_\oslash, the adopted whitening (mode 1), or the
-                     identity transform (mode 2, V = I declared)
-          returns    the worst and the mean over angle of the ratio of Eq. 157 (eq:psc-definition)
-                     on circles around \check{\bm{x}}_{\star,b} (on a JointSceneModel with
-                     C_{\rm J} of Eq. 91 (eq:joint-residual-operator))
-        Beyond the paper: the curve against separation itself: the paper takes only the maximum
-          over the tile.
+          transform  V = \mathcal{V}^\bullet_\oslash, the adopted whitening (mode 1)
+                     Eq. 142 (eq:adopted-whitening-action), or the identity transform (mode 2,
+                     V = I declared)
+          C_{\rm J}  the joint residual static-scene response Eq. 91 (eq:joint-residual-operator)
+        Beyond the paper: the point-source residual ratio (`point_source_residual`) and its curve
+          on circles around \check{\bm{x}}_{\star,b}.
         """
         _require_transform(transform, "residual_vs_separation")
         tol = self._solve_tol(tol, "residual_vs_separation")
@@ -1422,16 +1399,12 @@ class BiasCapSweep(tuple):
 
     Paper
     -----
-    Sec. 6.3 (sec:bias-cap), A Bias Cap for the Difference Image.
-      ratio           \mathcal{R}_\oslash, the maximum over the sampled positions the science
-                      exposure covers   Eq. 157 (eq:psc-definition)
-      x_worst         the sampled \bm{x} \in \mathcal{T}_L where it is reached
-      ratios          the ratio of Eq. 157 (eq:psc-definition) at each covered sampled position
-                      (``positions``)
+    Sec. 3.6 (sec:exact-and-regularized-bias), Unbiasedness and Regularization.
       transform_name  the adopted V: scene-independent-whitening (\mathcal{V}^\bullet_\oslash,
-                      mode 1) or identity (V = I declared, mode 2, beyond the paper)
-    Beyond the paper: the coverage record; Eq. 157 writes the maximum over
-      \mathcal{T}_L.
+                      mode 1, Eq. 142 (eq:adopted-whitening-action)) or identity (V = I declared,
+                      mode 2, beyond the paper)
+    Beyond the paper: this bias-cap sweep and all its fields (`ratio`, `x_worst`, `positions`,
+      `ratios`, and the coverage record).
     """
 
     def __new__(cls, items=(), *, transform_name=None, n_field=None, n_sub=None,
@@ -1456,7 +1429,8 @@ class BiasCapSweep(tuple):
     ratio = property(lambda self: self[0], doc="the bias cap: the sweep maximum")
     x_worst = property(lambda self: self[1], doc="the plane position of the maximum")
     positions = property(lambda self: self[2], doc="(Npos, 2) sampled plane positions")
-    ratios = property(lambda self: self[3], doc="(Npos,) ratios of Eq. psc-definition")
+    ratios = property(lambda self: self[3],
+                      doc="(Npos,) point-source residual ratios (beyond the paper)")
     convergence = property(lambda self: self[4] if len(self) > 4 else None,
                            doc="the convergence summary of the sweep's solves, "
                                "when requested")
@@ -1569,19 +1543,19 @@ def _sweep_coverage(science, positions):
 
 
 def _require_transform(transform, where):
-    """The bias cap and its per-position ratio exist only with the
-    adopted science-side transformation of the delivered difference:
-    refuse ``transform=None``."""
+    """The bias cap and its per-position ratio (beyond the paper) exist
+    only with the adopted science-side transformation of the delivered
+    difference: refuse ``transform=None``."""
     if transform is None:
         raise ValueError(
-            f"{where}: the bias cap of Sec. 6.3 (Eq. \"psc-definition\") is "
+            f"{where}: the bias cap (beyond the paper) is "
             "defined with the adopted science-side transformation of the "
             "delivered difference image; pass transform=<the frozen "
             "WhiteningTransform V-bullet of this product> (mode 1), or the "
             "identity transform of mode 2 (undula.whitening.IdentityTransform, "
             "V = I declared: the native difference is then the delivered "
             "one).  A native-frame ratio beside a whitened product is not a "
-            "certificate and is not supported")
+            "certificate and is not part of the package")
     if not callable(getattr(transform, "apply", None)):
         raise TypeError(f"{where}: transform must provide apply(x) (the "
                         "adopted science-side transformation, e.g. the "
@@ -1646,15 +1620,16 @@ def absolute_ridge(config: SceneFitConfig, diag, modes: ModeSet, xp):
     "static-ridged-normal-matrix", an absolute scalar there) is quoted
     relative to the mean diagonal of the construction's own normal
     matrix -- this package's convention, under which the demonstration
-    sections of the paper (moving text) quote their values.  ``fit_joint`` applies
+    sections of the paper quote their values.  ``fit_joint`` applies
     the same rule to diag H_J (Eq. "joint-ridged-normal-matrix"), so
     equal ``ridge`` is not equal lambda across the two constructions.
 
     The mean runs over the retained band (``modes.band``): the
     out-of-band diagonal entries are exactly zero, so including them
     would rescale lambda by the band fraction; "the mean diagonal" is
-    read as the mean over the retained modes (the paper text does not
-    define the normalization).
+    the mean over the retained modes, the normalization under which the
+    paper's demonstration sections quote lambda (Sec. 7.2
+    (sec:roman-example)).
 
     Paper
     -----
@@ -1665,10 +1640,11 @@ def absolute_ridge(config: SceneFitConfig, diag, modes: ModeSet, xp):
       modes    the retained mode set \mathcal{F}_L Eq. 9 (eq:modelist)
       returns  \lambda Eq. 30 (eq:static-ridged-normal-matrix) (joint
                Eq. 81 (eq:joint-ridged-normal-matrix))
-    Beyond the paper: the normalisation: the paper takes \lambda as a given absolute scalar; the
-      package quotes it relative to the mean diagonal of the construction's own normal matrix over
-      the retained band, lambda = ridge x mean(diag H_oslash), so equal ridge is not equal lambda
-      across the two constructions.
+    Beyond Secs. 2-6, which take \lambda as an absolute scalar: the relative ridge, the convention
+      of the paper's demonstration sections; the package quotes \lambda relative to the mean
+      diagonal of the construction's own normal matrix over the retained band,
+      lambda = ridge x mean(diag H_oslash), so equal ridge is not equal lambda across the two
+      constructions.
     """
     band_dev = xp.asarray(modes.band)
     return config.ridge * float(diag[band_dev].mean())
@@ -1720,8 +1696,10 @@ def fit_reference(modes: ModeSet, exposures: list[ReferenceExposure],
       (H_\lambda)_{\alpha\beta}\widehat f_{\lambda,\iota}^{\,\beta}
         =\rho_\alpha+\lambda\delta_{\alpha\beta}\widehat f_{\lambda,\iota-1}^{\,\beta},
         \quad \iota=1,\ldots,k
-    Beyond the paper: the relative ridge (`absolute_ridge`) and the stopping rule
-      (see `solve.ridged_solve`): the paper names the CG method but no tolerance.
+    Beyond Secs. 2-6, which take \lambda as an absolute scalar: the relative ridge
+      (`absolute_ridge`), the convention of the paper's demonstration sections; the stopping rule
+      (see `solve.ridged_solve`): Secs. 2-6 name the CG method but no
+      tolerance.
     """
     config = SceneFitConfig() if config is None else config
     xp = np if xp is None else xp
@@ -1735,7 +1713,7 @@ def fit_reference(modes: ModeSet, exposures: list[ReferenceExposure],
                 sum(op.nsamp for op in ops), modes.n_band, lam,
                 config.refine)
 
-    f, infos = ridged_solve(
+    f_hat, infos = ridged_solve(
         normal.apply, rho, lam, precond=jacobi_precond(diag, lam, xp=xp),
         refine=config.refine, tol=config.tol, maxiter=config.maxiter, xp=xp,
         label="reference-only fit", on_round=_round_check(config))
@@ -1743,7 +1721,7 @@ def fit_reference(modes: ModeSet, exposures: list[ReferenceExposure],
                 "the CG solves, final true rel res %.2e)", time.time() - t0,
                 "+".join(str(i.iterations) for i in infos),
                 sum(i.seconds for i in infos), infos[-1].true_residual)
-    return SceneModel(modes, _to_host(f), normal, lam, diag, config, infos,
+    return SceneModel(modes, _to_host(f_hat), normal, lam, diag, config, infos,
                       xp, reference_exposures=exposures)
 
 
@@ -1784,8 +1762,8 @@ def _build_scene_fit_operators(modes: ModeSet, exposures: list[ReferenceExposure
     WITHOUT a solve.  These maps are scene blind (Sec. 3.2: they depend
     only on the geometry, the responses and the scene-independent
     weighting covariance Sigma~), so they serve every scene-blind
-    quantity before any pixel value is used, e.g. the bias cap R of Eq.
-    "psc-definition" (Sec. 6.3, `SceneModel.worst_point_source_residual`).
+    quantity before any pixel value is used, e.g. the package's bias-cap
+    sweep (`SceneModel.worst_point_source_residual`, beyond the paper).
 
     Returns a `SceneModel` with ``maps_only=True``, zero coefficients (it
     holds no fitted scene: do not difference against it), an empty

@@ -124,8 +124,8 @@ class ExposureSpec:
                        value marks a pixel as bad (the opposite sense of
                        ``WorkflowConfig.background_mask_path``, which selects pixels).
     label            : free text carried into the summary.
-    width_stamp, width_epsf_grid : removed (the PSF-width column is not
-                       supported); passing a value raises.
+    width_stamp, width_epsf_grid : REMOVED (the PSF-width column is no longer
+                       part of this package); a value raises.
 
     Paper
     -----
@@ -184,14 +184,17 @@ class ExposureSpec:
 class WorkflowConfig:
     r"""All policies of the flow.
 
-    The fit defaults are the settings of the JWST test beds: ``L=192``,
-    ``cutoff=1.25``, ``ridge=1e-6`` and ``refine=1`` (lambda = 1e-6
-    relative to the mean diagonal of H, k = 1), ``maxiter=3000``, in double
-    precision. ``fast=True`` and mixed diagnostics are archived and rejected.
+    The fit defaults are ``L=256``, ``cutoff=1.25``, ``ridge=0.004`` and
+    ``refine=1`` (lambda = 0.004 relative to the mean band diagonal of H,
+    k = 1 -- the relative ridge and refinement count of the paper's
+    reference-only demonstrations in Secs. 7.2 and 8.2; the demonstrations
+    use 512-pixel tiles, and the joint demonstrations the relative ridge
+    0.0063), ``maxiter=3000``, in double precision. ``fast=True``
+    and mixed diagnostics are rejected.
 
-    Tolerances.  A conjugate-gradient
-    solve stops when its residual falls below ``tol`` relative to the
-    right-hand side, and the error left in a mode is the residual divided
+    Tolerances.  A conjugate-gradient solve stops when its residual falls
+    below ``tol`` relative to the right-hand side, and the error left in a
+    mode is the residual divided
     by the mode's eigenvalue in the ridged normal matrix; for the modes
     whose eigenvalue of H lies below the ridge lambda (the weakly
     constrained modes the regularized choice of Sec. 3.2 exists for) the
@@ -203,12 +206,12 @@ class WorkflowConfig:
     which is of order one at tol = 1e-6 with the relative ridge 1e-6
     (producing tens-of-sigma artifacts in the native difference on
     weakly constrained tiles).  So ``tol=None``
-    follows the relative ridge, tol = min(1e-6, 1e-3 x ridge) (1e-9 at the
-    default ridge).  The Monte Carlo draws, which render the solution
-    map applied to the noise directly, use the fixed draw tolerance
-    ``mc_tol=None`` -> 1e-3.
-    At ``ridge=0`` the fit-tolerance rule gives no tolerance: pass
-    ``tol`` explicitly (``mc_tol=None`` still resolves to 1e-3).
+    follows the relative ridge, tol = min(1e-6, 1e-3 x ridge) (1e-6 at the
+    default ridge 0.004, matching Sec. 8.2; 1e-9 at ridge 1e-6).  The Monte Carlo draws,
+    which render the solution map applied to the noise directly, use the
+    fixed draw tolerance ``mc_tol=None`` -> 1e-3.  At ``ridge=0`` the
+    fit-tolerance rule gives no tolerance: pass ``tol`` explicitly
+    (``mc_tol=None`` still resolves to 1e-3).
     The library's own defaults
     (``SceneFitConfig.tol``, ``SceneModel.default_solve_tol``) are not
     changed by this rule.
@@ -222,18 +225,26 @@ class WorkflowConfig:
     declared, the native difference IS the delivered difference; see the
     module docstring).
 
-    Whitening (Sec. 5.5): ``window=None`` lets
-    `probe_local_covariance` infer the correlation range xi_c of C from the exact
+    Whitening (Sec. 5.5): ``xi_c=None`` (default) lets
+    `sample_window_kernels` infer the correlation range xi_c of C from the exact
     covariance columns it computes (the smallest Chebyshev lag beyond which a
     column keeps at most ``xi_c_leakage`` (default 1e-2) of its absolute
     covariance mass; the largest range over every column wins; batched probes
     are separated by int(``probe_spacing_ratio`` xi_c), default ratio 2.5,
-    never below 2 xi_c + 2) and choose the window side
+    never below 2 xi_c + 2); ``window=None`` (default) then chooses the window side
     w = min(max(``window_min``, 4 xi_c), frame side), stride s = w - 2 xi_c;
     a given ``window`` (or ``xi_c``) is checked against the paper's
-    constraints.  ``beyond_range_share_max`` sets the warning limit on
-    the share of a covariance column beyond xi_c (one warning
-    above it; recorded).
+    constraints.  ``beyond_range_share_max`` sets the warning limit on the
+    share of a covariance column beyond xi_c (one warning above it;
+    recorded).  For a joint-fit member, ``transient_exclusion_radius``
+    (shared-plane coordinate units, matching ``support_radius``; default
+    ``None`` -> ``max(4.0, 1.5 * foot)`` from the 1e-3-of-peak radius of the
+    adopted transient template; ``0`` disables) skips probe candidates near
+    the adopted transient position so the window kernels sample the
+    background covariance rather than the template-deflated core; if a tile
+    or window is small enough that the exclusion disk exhausts a window's
+    interior box (or window), a warning is logged and recorded in
+    ``summary['whitening']['transient_exclusion']``.
 
     The products ``photometric_weight``, ``whitening_kernels`` and
     ``difference_bias`` remain on by default, with ``leverage_n_mc=16``
@@ -316,13 +327,35 @@ class WorkflowConfig:
     science-side transformation. They are pointwise significance values;
     searching many correlated positions needs separate false-alarm calibration.
 
+    Further options:
+
+      fitted_scene_bias_noise  True propagates the physical noise of the fitted-scene bias
+                               at the production weight (deterministic adjoint; beyond the
+                               paper)
+      bunit                    the image unit, a surface brightness (default "MJy/sr");
+                               only MJy/sr converts to Jy and AB magnitudes
+      published_mag            a literature magnitude, copied into the summary for comparison
+      psf_broaden              test knob: an extra Gaussian sigma (native px) on every PSF
+                               stamp
+      cutout_margin            the reported science cutout has the native side
+                               L - 2 ``cutout_margin`` (default 0); outside-tile cells masked
+      gpu                      True runs the fit on a GPU (CuPy arrays, GPU NUFFTs);
+                               ``gpu_devices`` acts only then
+      allow_unconverged        True marks an unconverged product instead of raising
+                               ``solve.ConvergenceError``; no ``fluxerr`` is quoted from it
+      detection_half_width     bounds the ``detection_map`` grid to a square of this half
+                               width (native detector pixels, a multiple of
+                               ``detection_spacing``) about the adopted position; None (the
+                               default) covers the whole frame
+
     Paper
     -----
     Sec. 5 (sec:computation), Matrix-Free Computation.
       L, cutoff   the tile side L and the cutoff \nu_c of the mode set \mathcal F_L
                                                                   Eq. 9 (eq:modelist)
-      ridge       \lambda, relative to the mean band diagonal of H_{\oslash} (the absolute
-                  value is the fit record's ``lambda_abs``)
+      ridge       \lambda, relative to the mean band diagonal of H_{\oslash}, the convention of
+                  the paper's demonstration sections; Secs. 2-6 write an absolute \lambda (the
+                  absolute value is the fit record's ``lambda_abs``)
                   Eq. 30 (eq:static-ridged-normal-matrix), Eq. 81 (eq:joint-ridged-normal-matrix)
       refine      k, the refinement rounds   Eq. 31 (eq:static-refinement),
                                              Eq. 82 (eq:joint-refinement)
@@ -333,24 +366,26 @@ class WorkflowConfig:
                   Eq. 131 (eq:retained-lags), Eq. 134 (eq:window-parameters)
       n_probe     the first probe pixels of each \mathsf S_n(\bm\xi)  Eq. 143 (eq:sampled-kernel)
       whitening_check, whitening_check_per_class  the check of \mathscr E_{\oslash} at a
-                  pixel sample                                    Eq. 156 (eq:wc-whitening-error)
+                  pixel sample                                    Eq. 157 (eq:wc-whitening-error)
       support_radius, support_iterations  the radius of \mathsf S_b and the few CG
                   iterations of the photometric columns        Eq. 149 (eq:photometric-columns)
       n_mc, mc_seed  the Monte Carlo realizations                 Sec. 5.7 (sec:monte-carlo)
-      leverage_n_mc  N_{\rm MC} of the leverage score \mathscr L_b  Eq. 155 (eq:mc-leverage)
-      bias_cap, bias_cap_n_field  the bias cap \mathcal R_{\oslash}, estimated from sampled
-                  positions over the tile                         Eq. 157 (eq:psc-definition)
+      leverage_n_mc  N_{\rm MC} of the leverage score \mathscr L_b  Eq. 156 (eq:mc-leverage)
       x0_plane, x0_sky  the adopted transient position \check\xv_{\star,b}
                                                           Eq. 15 (eq:joint-adopted-template)
-    Beyond the paper: the correlation-range leakage rule (xi_c_leakage = 1e-2; xi_c_fraction
+    Beyond the paper: ``bias_cap`` and ``bias_cap_*`` (this package's optional point-source
+      residual sweep over sampled covered tile positions, or in a local disk of radius
+      ``bias_cap_radius`` around the adopted position); the correlation-range leakage rule
+      (xi_c_leakage = 1e-2; xi_c_fraction
       now bounds only the probe-solve tolerance and the grouped-probe crosstalk warning), the
       probe spacing
-      ratio (probe_spacing_ratio = 2.5) and its warning limit (beyond_range_share_max);
-      the tolerances
-      (the ridge-scaled rule for tol, the fixed 1e-3 mc_tol default,
+      ratio (probe_spacing_ratio = 2.5) and its warning limit
+      (beyond_range_share_max); ``transient_exclusion_radius`` (joint-member
+      Euclidean PSF-footprint probe exclusion around ``x_adopted``); the
+      tolerances (ridge-scaled default for tol, fixed 1e-3 mc_tol default,
       covariance_tol, the maxiter caps); mc_component;
       ``probe_batching`` (the grouped multi-impulse probe evaluation of
-      `probe_local_covariance` on the paper's finite-range assumption);
+      `sample_window_kernels` on the paper's finite-range assumption);
       ``nufft_upsampfac`` (the FINUFFT fine-grid factor of the fit actions:
       1.25 reproduces upsampfac-2 to ~1.7e-8 sigma on the difference image
       and ~7e-11 on a covariance column with lower action cost and ~2.5x less
@@ -379,11 +414,11 @@ class WorkflowConfig:
 
     ra: float
     dec: float
-    L: int = 192
+    L: int = 256
     cutoff: float = 1.25
-    ridge: float = 1e-6
+    ridge: float = 0.004
     refine: int = 1
-    tol: float | None = None     # None -> min(1e-6, 1e-3 x ridge); 1e-4 under fast
+    tol: float | None = None     # None -> min(1e-6, 1e-3 * ridge)
     resolved_tol: float = field(init=False)
     # the diagnostics' solves may run looser than the fit (the fitted-scene
     # bias is a 0.3%-of-a-sigma product and its noise a check); None -> tol
@@ -432,9 +467,10 @@ class WorkflowConfig:
     beyond_range_share_max: float = BEYOND_RANGE_SHARE_MAX
     max_reprobes: int = MAX_REPROBES   # initial probe plus this many updates
     n_probe: int = 1
+    transient_exclusion_radius: float | None = None  # joint probe exclusion; None = 1.5 x PSF foot
     covariance_tol: float = 1e-3
     covariance_maxiter: int = 1500
-    probe_batching: bool = True   # multi-impulse probing of `probe_local_covariance`
+    probe_batching: bool = True   # multi-impulse probing of `sample_window_kernels`
     whitening_check: bool = False      # the Sec. 6.2 check, opt-in QC (mode 1)
     whitening_check_per_class: int = 3
     background_whitening_check: bool = False
@@ -445,7 +481,7 @@ class WorkflowConfig:
     background_exclusion_radius: float = 32.0
     # photometry (Sec. 5.6: the paper's route only)
     photometry_route: str = "support-cg"
-    support_radius: float | None = None  # analysis-plane px; None = 1.5 x footprint, >= 4
+    support_radius: float | None = None  # shared-plane px; None = 1.5 x footprint, >= 4
     support_iterations: int = 3
     detection_spacing: float = 0.25      # native detector pixels; configurable
     detection_half_width: float | None = None
@@ -462,7 +498,7 @@ class WorkflowConfig:
     leverage_n_mc: int = 16
     # Conditional noise of the fitted-scene bias at the actual production weight.
     fitted_scene_bias_noise: bool = False
-    # bias cap (Sec. 6.3, Eq. "psc-definition"): opt-in
+    # bias cap (beyond the paper): opt-in
     bias_cap: bool = False
     bias_cap_n_field: int = 3
     bias_cap_radius: float | None = None
@@ -504,11 +540,12 @@ class WorkflowConfig:
         if self.position_mode != "given":
             if self.position_mode == "measure":
                 raise ValueError(
-                    "position_mode='measure' is not supported: the adopted "
-                    "position is an input (Sec. 2.3: "
+                    "position_mode='measure' was removed: the centroid recipe "
+                    "measure_transient_positions is no longer part of this package.  "
+                    "The adopted position is an input (Sec. 2.3: "
                     "'obtained either from an external measurement or inferred directly "
-                    "from the science data'): pass x0_plane or x0_sky, e.g. from PSF "
-                    "a validated single-exposure baseline position fit")
+                    "from the science data'): pass x0_plane or x0_sky, e.g. from "
+                    "a validated single-exposure PSF position fit")
             raise ValueError(f"position_mode={self.position_mode!r}: only 'given' is supported")
         if self.x0_plane is not None and self.x0_sky is not None:
             raise ValueError("pass x0_plane or x0_sky, not both")
@@ -523,6 +560,13 @@ class WorkflowConfig:
             self.bias_cap_radius = float(self.bias_cap_radius)
             if not math.isfinite(self.bias_cap_radius) or self.bias_cap_radius <= 0:
                 raise ValueError('bias_cap_radius must be positive and finite')
+        if self.transient_exclusion_radius is not None:
+            if isinstance(self.transient_exclusion_radius, (bool, np.bool_)):
+                raise ValueError('transient_exclusion_radius must be finite and >= 0, or None')
+            self.transient_exclusion_radius = float(self.transient_exclusion_radius)
+            if (not math.isfinite(self.transient_exclusion_radius)
+                    or self.transient_exclusion_radius < 0):
+                raise ValueError('transient_exclusion_radius must be finite and >= 0, or None')
         if self.mc_cutout_size is not None:
             raise ValueError('mc_cutout_size is archived; the MC variance map is full-frame')
         for name in ('background_source_sigma', 'background_exclusion_radius'):

@@ -6,8 +6,8 @@ source position, with the pixel window in it once. For a WCS fitted to
 centroids, the WCS offset vector c is measured on the profile
 e_r(u - r) / Omega_geo(u) of the WCS reference stars' spectral shape
 (surface-brightness images only), and the geometry composes the WCS with
-H: r -> r + c once (Figure 7). Static and transient PSFs keep their own spectra and share that
-projection. The geometric solid angles stay with the pixels and never enter
+H: r -> r + c once (the note's Figure 7). Static and transient PSFs keep their own spectra and
+share that projection. The geometric solid angles stay with the pixels and never enter
 the PSF arrays.
 """
 
@@ -64,7 +64,7 @@ from ._level2.products import (  # noqa: F401
     _json_default,
     ab_mag,
     flux_to_jy,
-    plane_pixel_sr,
+    plane_unit_sr,
     read_products,
     write_products,
     write_summary_text,
@@ -143,7 +143,7 @@ __all__ = [
     "epsf_transfer_from_stamp",
     "epsf_transfer_for_exposure",
     "check_stamp_sums",
-    "plane_pixel_sr",
+    "plane_unit_sr",
     "flux_to_jy",
     "ab_mag",
     "write_products",
@@ -154,3 +154,12 @@ __all__ = [
     "SKEW_MAX_DEG",
     "ASPECT_MAX",
 ]
+
+
+def __getattr__(name):
+    if name == "plane_pixel_sr":
+        raise AttributeError(
+            "undula.io.level2.plane_pixel_sr was renamed to "
+            "undula.io.level2.plane_unit_sr"
+        )
+    raise AttributeError(f"module 'undula.io.level2' has no attribute {name!r}")

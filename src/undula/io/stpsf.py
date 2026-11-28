@@ -424,8 +424,8 @@ def prepare_stpsf_overdist(stamp, header, *, aperture=None, wcs_position_type=No
     e_r = effective_psf(e_tilde, tuple(1 / pitches))
     # Stored as e_r times the area w h of a detector fine cell.
     cell_area = float(w * h)
-    weights = e_r * cell_area
-    out_origin = centre + [(weights.shape[1] - nx) / 2, (weights.shape[0] - ny) / 2]
+    prepared = e_r * cell_area
+    out_origin = centre + [(prepared.shape[1] - nx) / 2, (prepared.shape[0] - ny) / 2]
     metadata = dict(
         **provenance,
         source_header={
@@ -468,7 +468,7 @@ def prepare_stpsf_overdist(stamp, header, *, aperture=None, wcs_position_type=No
         omega_SIAF_range_sr_per_px2=[float(omega_SIAF.min() * arcsec2),
                                      float(omega_SIAF.max() * arcsec2)],
         original_sum=float(P_OD.sum()),
-        prepared_sum=float(weights.sum()),
+        prepared_sum=float(prepared.sum()),
         finite_normalization=False,
         integration=("the pixel window, once: native 1-by-1 sinc box on the actual "
                      "rectangular grid; the fine-grid function is retained"),
@@ -481,13 +481,13 @@ def prepare_stpsf_overdist(stamp, header, *, aperture=None, wcs_position_type=No
     if wcs_position_type is not None:
         from ..preparation import measure_wcs_offset_vector
         measured = measure_wcs_offset_vector(
-            weights, tuple(1 / pitches), wcs_position_type=wcs_position_type,
+            prepared, tuple(1 / pitches), wcs_position_type=wcs_position_type,
             origins=out_origin, source_positions=r, Omega_geo=Omega_geo,
             gaussian_window_r50=gaussian_window_r50)
         metadata["wcs_offset_vector"] = measured.to_dict()
     metadata["wcs_offset_vector_computed"] = wcs_position_type is not None
     metadata["profile_shift_applied"] = False
-    return PreparedSTPSF(weights, tuple(1 / pitches), tuple(out_origin), metadata, dict(header))
+    return PreparedSTPSF(prepared, tuple(1 / pitches), tuple(out_origin), metadata, dict(header))
 
 
 def prepare_stpsf_grid(stamps, grid_x, grid_y, header, *, aperture=None):

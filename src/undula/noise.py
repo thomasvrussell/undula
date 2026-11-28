@@ -44,9 +44,10 @@ to diagonal covariances for reference and science images.
   covariance therefore means replacing that elementwise multiply with
   an operator application, not merely adding a class here; a
   non-diagonal `weights` fails loudly on the shape check.
-* physical Sigma, Xi -- `undula.mc` draws `sigma^{1/2} * z` per pixel
-  (the diagonal sigma_i, xi_{b,l} of the physical covariances of Eq.
-  "physical-noise-covariances", Sec. 5.7 draws them).  A correlated
+* physical Sigma, Xi -- `undula.mc` draws sqrt(Sigma_ii) z (reference)
+  and sqrt(Xi_ll) z (science) per pixel, from the diagonals of the
+  physical covariances of Eq. 43 (eq:physical-noise-covariances);
+  Sec. 5.7 draws them.  A correlated
   physical covariance needs both a covariance action and a square-root
   action or equivalent noise simulator. These correlated interfaces are
   not implemented by substituting another noise class: the physical

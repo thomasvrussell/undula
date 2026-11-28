@@ -21,20 +21,21 @@ and 4.4; app:optimal-photometry, Eqs. "om-invertible-weight" and
 C_J > 0; every regularized joint fit (lam > 0, finite k) meets it (the
 proof is the companion note joint_positivity), so the whitener always
 exists for the regularized choice; the exact joint choice (lam = 0) is
-not covered.  Whitened PHOTOMETRY and
-DETECTION need only solves with C and are served matrix-free by
-``undula.photometry``; this module produces the whitened IMAGE itself,
-which requires the inverse square root.
+not covered.  Photometry (Sec. 5.6, `undula.photometry.support_weight`)
+works on the delivered image with the physical covariance and the
+actions of the adopted whitening, and detection (`undula.detection`)
+with exact covariance actions; neither needs C^{-1/2}.  This module
+produces the exactly whitened IMAGE itself, which requires the inverse
+square root.
 
 Two products, both exact and fully deterministic (no Monte Carlo, no
-stationarity model).  Both are reference baselines rather than production
-paths -- the
-production whitened image is the adopted local-stationary
-approximation of Sec. 5.5 (`undula.whitening.probe_local_covariance` +
-`whitened_image`), verified against these exact products and checked
-by Eq. "wc-whitening-error" (Sec. 6.2).  One-map consistency governs
-any use of a whitened product downstream:
-every ingredient of a product uses the one map that produced it.
+stationarity model).  Both serve as certification baselines rather than
+production paths -- the production whitened image is the adopted
+local-stationary approximation of Sec. 5.5 (`undula.whitening.sample_window_kernels`
++ `delivered_difference`), certified against these exact products and
+checked by Eq. "wc-whitening-error" (Sec. 6.2).  By one-map consistency,
+every downstream ingredient of a whitened product uses the exact same
+map that produced it.
 
 * ``whitened_frame`` -- the FULL-FRAME whitened image C^{-1/2} D by
   matrix-free Lanczos: the inverse square root is only ever applied
@@ -81,9 +82,9 @@ def _scene_independent_covariance(diff, covariance, tol, maxiter, where):
     Eq. "joint-background-covariance") for the whitening routes, which are
     built from C only (Eq. "practical-background-whitening").
 
-    ``covariance`` is 'scene-independent'; 'physical'
-    is refused (the whitening and its
-    Sec. 6.2 check concern only the scene-independent component)."""
+    ``covariance`` must be 'scene-independent'; 'physical' is refused
+    (the whitening and its Sec. 6.2 check concern only the
+    scene-independent component)."""
     if covariance != SCENE_INDEPENDENT:
         raise ValueError(
             f"{where}: covariance={covariance!r}; the whitening routes use the "
@@ -139,7 +140,7 @@ class WhitenedStamp:
 def whitened_stamp(diff: DifferenceResult, rows: slice, cols: slice,
                    tol=None, maxiter=300,
                    covariance=SCENE_INDEPENDENT) -> WhitenedStamp:
-    r"""Exact background-whitened difference on an image cutout.
+    r"""Exact scene-independent whitening of the difference on an image cutout.
 
     rows, cols : slices into the (Ny, Nx) science image selecting the
                  stamp.  Masked pixels inside the stamp are excluded
@@ -222,17 +223,17 @@ def whitened_stamp(diff: DifferenceResult, rows: slice, cols: slice,
             "modes the differenced exposure alone constrains "
             "(Sec. 4.4 assumes C_J > 0; the companion note joint_positivity "
             "proves it for the regularized choice only)")
-    W = (evecs / np.sqrt(evals)) @ evecs.T                 # C^{-1/2}
+    whitener = (evecs / np.sqrt(evals)) @ evecs.T          # C^{-1/2}
     d_stamp = np.asarray(diff.difference, float).ravel()[sel]
-    white = W @ d_stamp
+    white = whitener @ d_stamp
     img = np.zeros((rr.size, cc.size))
     valid = valid_flat.reshape(rr.size, cc.size)
     img[valid] = white
-    return WhitenedStamp(img, rows, cols, valid, W, C)
+    return WhitenedStamp(img, rows, cols, valid, whitener, C)
 
 
 class WhitenedFrame:
-    r"""A full-frame background-whitened difference.
+    r"""A full-frame scene-independent whitening of the difference.
 
     image      : (Ny, Nx) whitened difference, unit background
                  variance; zero on masked pixels.
@@ -278,7 +279,7 @@ class WhitenedFrame:
 def whitened_frame(diff: DifferenceResult, tol=None, maxiter=2000,
                    covariance=SCENE_INDEPENDENT, m_max=64, frame_tol=1e-6,
                    check_every=4, allow_unconverged=False) -> WhitenedFrame:
-    r"""Exact background-whitened difference on the FULL frame:
+    r"""Exact scene-independent whitening of the difference on the FULL frame:
     the paper's V D = C^{-1/2} D, evaluated matrix-free by Lanczos.
 
     The whitened image is the inverse square root applied to a SINGLE
@@ -304,11 +305,11 @@ def whitened_frame(diff: DifferenceResult, tol=None, maxiter=2000,
 
     Deterministic and scene blind: no Monte Carlo draw, no
     stationarity model, no interaction with the `undula.mc` ensemble
-    -- a deterministic frozen operator, with the
-    solver tolerances playing the same role as in every other solve of
-    the exact machinery.  It is the EXACT counterpart of the production
-    route, which is instead the local-stationary whitening of Sec. 5.5
-    (`undula.whitening.probe_local_covariance` + `whitened_image`); this
+    -- a deterministic frozen operator, with the solver tolerances playing
+    the same role as in every other solve of the exact machinery.  It is
+    the EXACT counterpart of the production route, which is instead the
+    local-stationary whitening of Sec. 5.5
+    (`undula.whitening.sample_window_kernels` + `delivered_difference`); this
     function and `whitened_stamp` certify that construction, beside
     the residual check of Sec. 6.2 (`whitening.whitening_residual`).
 

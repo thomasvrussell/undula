@@ -44,7 +44,8 @@ _SHARED_PATTERN = re.compile(r"(?:WAVE|WGHT)\d+|COEF_[XY]\d\d")
 _NUMBER_RTOL = 1e-12
 
 #: the storage convention of the written file: raw calc_psf stamps, read by
-#: their extension (see `undula.io.level2`, the ePSF conventions)
+#: their extension (see the ePSF convention rule in `undula.io._level2.stamps`,
+#: block comment 'ePSF models')
 _CONVENTION = "stpsf-calc-psf"
 
 

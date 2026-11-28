@@ -1,4 +1,4 @@
-"""Exposure geometry on the shared analysis plane.
+"""Exposure geometry on the shared plane.
 
 An exposure enters the estimator through the exact detector-to-plane map
 Gamma_e of Eq. "detector-to-shared" (paper Sec. 2): the plane position
@@ -7,15 +7,15 @@ of Eq. "static-centered-transfer" -- the map itself, through which the
 effective kernel is transported by composition with the FULL inverse map
 (Eq. "kernel-transport", an exact change of coordinates; the scene
 transforms as a density, Eq. "scene-transport").  The package evaluates
-that transport exactly: every sample
-of the detector-frame kernel is mapped through Gamma, with its own local
-area factor A(u) = |det D Gamma(u)|, and no Jacobian linearization enters
-anywhere (``undula.response``).  The paper's only approximation of the
-profile factor is its SVD compression (Eq. "static-transfer-compression").
+that transport exactly: every sample of the detector-frame kernel is
+mapped through Gamma, with its own local area factor j(u) = |det D Gamma(u)|,
+and no Jacobian linearization enters anywhere (``undula.response``).  The
+paper's only approximation of the profile factor is its SVD compression
+(Eq. "static-transfer-compression").
 
 A mapping is any object with
 
-    forward(u)  -> x      (N, 2) detector pixels -> (N, 2) plane pixels
+    forward(u)  -> x      (N, 2) detector pixels -> (N, 2) plane units
     inverse(x)  -> u      its inverse
     jacobian(u, step=...) -> (N, 2, 2), rows d x / d u
     area(u, step=...)     -> (N,) |det D Gamma|
@@ -37,7 +37,7 @@ solutions at h = 0.25 px.
 
 `ExposureGeometry` is the container the solvers consume.  Coordinate
 conventions: plane positions are in native science-pixel units of the
-analysis tile, positions[:, 0] = x pairs with image columns,
+tile, positions[:, 0] = x pairs with image columns,
 positions[:, 1] = y with rows; detector positions likewise (x = column,
 y = row, 0-based) in the frame of the exposure's own detector (the frame
 of its ePSF grid, when it has one).
@@ -133,7 +133,7 @@ def normalize_wcs_position_type(wcs_position_type, *, allow_none=False,
                          f"({WCS_TYPE_HELP}), got {wcs_position_type!r}")
     return wcs_position_type
 
-#: The Newton inverses iterate to 1e-12 plane px, or stop at the evaluation-
+#: The Newton inverses iterate to 1e-12 plane units, or stop at the evaluation-
 #: noise floor of Gamma when the residual stalls below this bound (an astropy
 #: WCS round trip is good to ~1e-9 px).  A final residual above it is warned
 #: about ...
@@ -222,7 +222,7 @@ class _Mapping:
         return J
 
     def area(self, u, step=FD_STEP):
-        r"""Local area factor A(u) = |det D Gamma(u)| (plane px^2 per
+        r"""Local area factor j(u) = |det D Gamma(u)| (plane units^2 per
         detector px^2).
 
         Paper
@@ -239,7 +239,7 @@ class _Mapping:
 
     def _newton(self, x, u0, tol=1e-12, maxiter=30):
         """Refine u0 to Gamma(u) = x by Newton iteration on the exact
-        forward map.  Stops at max |Gamma(u) - x| <= tol plane px or at
+        forward map.  Stops at max |Gamma(u) - x| <= tol plane units or at
         the evaluation-noise floor of Gamma (the residual stops falling
         below ``INVERSE_NOISE_FLOOR``); the achieved residual is stored in
         ``last_inverse_residual``.  Not converged after ``maxiter``: a
@@ -318,13 +318,13 @@ class DistortedMapping(_Mapping):
     Gamma(u) = y + field(y), y = base(u).
 
     field           : callable (N, 2) plane positions -> (N, 2)
-                      displacements (plane px).
+                      displacements (plane units).
     field_jacobian  : optional callable (N, 2) -> (N, 2, 2), the exact
                       derivative of ``field``; when given (and the base
                       is exact) the Jacobian is analytic, otherwise a
                       central difference of the composed map.
     The inverse solves y + field(y) = x by Newton iteration to ``tol``
-    (default 1e-12 plane px), then inverts the base.
+    (default 1e-12 plane units), then inverts the base.
 
     Paper
     -----
@@ -670,7 +670,7 @@ def _wcs_pixel_solid_angle(wcs, points):
 
 
 class ExposureGeometry:
-    r"""Sample geometry of one exposure on the analysis tile.
+    r"""Sample geometry of one exposure on the tile.
 
     positions          : (Nsamp, 2) plane coordinates x_i = Gamma(u_i) of
                          the exposure's pixel centres (native science-pixel
@@ -735,8 +735,13 @@ class ExposureGeometry:
       mapping      \Gamma_e, the exact detector-to-plane map, through which the
                    effective kernels are transported
                    Eq. 1 (eq:detector-to-shared), Eq. 4 (eq:kernel-transport)
-      nsamp        the number of the exposure's pixels (its share of N_R, or N_b)
-                   Sec. 2.1 (sec:reference-pixel)
+      receiver_mask
+                   the valid pixels: flagged pixels are excluded from the pixel vectors
+                   Sec. 2 (sec:model)
+      nsamp        the number of the exposure's pixels, flagged ones included (they
+                   enter with zero weight); the paper's N_b, or the exposure's share of
+                   N_R, counts only the valid ones
+                   Sec. 2 (sec:model), Sec. 2.1 (sec:reference-pixel)
     Beyond the paper: ``jacobian`` (the linear part at the tile centre: a
       diagnostic, and the exact linear part of an affine map);
       ``wcs_position_type`` (no paper equation; aligns the PSF origin with

@@ -28,10 +28,11 @@ carries the correlated noise.
 
 A `ScienceExposure` may carry a distinct transient response transfer
 (chromatic transients: the transient's SED differs from the host's),
-used only for the transient template t = B-ring vartheta(x-check)
-(Eq. "S", with vartheta the unit point-source coefficients of
+used only for the adopted template t-check = B-ring vartheta(x-check_{*,b})
+(Eq. "joint-adopted-template"; Eq. "S" renders the true template t the
+same way at x_*), with vartheta the unit point-source coefficients of
 Eq. "scenespace" and ``x_adopted`` the adopted transient position
-x-check_{*,b} of Eq. "joint-adopted-template"); the host rendering
+x-check_{*,b}; the host rendering
 always uses the
 static-sky response.
 
@@ -92,8 +93,8 @@ class ScienceExposure:
       geometry        the map \Gamma_b and the plane positions \bm{x}_\ell = \Gamma_b(\bm{u}_\ell)
                       Eq. 1 (eq:detector-to-shared)
       transfer        the effective kernel K_\ell behind B_{\ell\alpha} Eq. 12 (eq:row), held as
-                      the centered transfer function W_{\ell\alpha} (the profile factor of
-                      Eq. 110 (eq:science-centered-transfer))
+                      the centered transfer function W_{\ell\alpha}
+                      Eq. 110 (eq:science-centered-transfer)
       noise           \widetilde\Xi Eq. 60 (eq:practical-input-covariance-components), diagonal as
                       Sec. 5 (sec:computation) restricts it
       transient_transfer
@@ -232,7 +233,7 @@ class DifferenceResult:
         return max((float(i.true_residual) for i in infos), default=0.0)
 
     @property
-    def fitted_position(self):
+    def x_adopted(self):
         r"""The adopted transient position ``x_adopted`` (the paper's
         x-check_{*,b}, Eq. "joint-adopted-template") at which this
         exposure's transient template was profiled in the joint fit
@@ -249,9 +250,15 @@ class DifferenceResult:
             return None
         return self.weighted_science_exposure.x_adopted
 
+    @property
+    def fitted_position(self):
+        raise AttributeError(
+            "DifferenceResult.fitted_position was renamed to DifferenceResult.x_adopted"
+        )
+
     def transient_template(self, x_adopted, flux=1.0):
-        r"""The transient TEMPLATE t = B-ring vartheta(x_adopted)
-        (Eq. "S"): the point transient as it appears in the science
+        r"""The transient template K-ring(x) = B-ring vartheta(x) at any plane position x
+        (Eq. "S": the true template t at x_*): the point transient as it appears in the science
         exposure, unit total flux scaled by ``flux``.  Evaluated at
         ``x_adopted`` (the paper's x-check_{*,b}) this is the paper's
         adopted template t-check = T_{l1} (Eqs. "joint-adopted-template",
@@ -282,9 +289,9 @@ class DifferenceResult:
         """
         xp = self.model.xp
         coeff = xp.asarray(self.model.modes.point_source(x_adopted))
-        t = self._tr_op.apply(coeff).real
-        t = t.get() if hasattr(t, "get") else t
-        return np.asarray(t).reshape(self.shape) * flux
+        t_adopted = self._tr_op.apply(coeff).real
+        t_adopted = t_adopted.get() if hasattr(t_adopted, "get") else t_adopted
+        return np.asarray(t_adopted).reshape(self.shape) * flux
 
     def template_columns(self, x_adopted):
         r"""The adopted template triplet T_{lc}, c = 1, 2, 3, of Sec. 2.3
@@ -306,7 +313,7 @@ class DifferenceResult:
         ``fit_joint`` removes, so the fit and the weight share one
         subspace.  Returns (columns,
         names) with ``columns`` an (Nsamp, 3) host array
-        ``[t, dt/dx, dt/dy]`` (zero on the exposure's masked pixels, which
+        ``[t-check, dt/dx, dt/dy]`` (zero on the exposure's masked pixels, which
         are not receiving rows of the response), and ``names`` =
         ["flux", "dx", "dy"].
 
@@ -335,7 +342,7 @@ def template_position_columns(modes, transient_op, x, xp=None):
     r"""The adopted template triplet at the plane position ``x`` -- in the
     fit, the adopted position x-check_{*,b} (paper Sec. 2.3, Eq.
     "joint-tangent-columns") -- as device arrays
-    ``[t, partial_1 K-ring, partial_2 K-ring]``. The adopted triplet is
+    ``[t-check, partial_1 K-ring, partial_2 K-ring]``. The adopted triplet is
     fixed for the fit and photometry.
 
     The derivatives are the paper's (Eq. "joint-tangent-columns"): they
@@ -343,8 +350,8 @@ def template_position_columns(modes, transient_op, x, xp=None):
     partial_i vartheta^alpha(x) = -2 pi i nu_{alpha,i} vartheta^alpha(x) (Eq.
     "scenespace"), so each dipole image is one rendering of a modified
     coefficient grid through the transient response B-ring -- exact for
-    any transfer.  ``nu`` is in cycles per plane pixel, so the
-    derivatives are per plane pixel of displacement.
+    any transfer.  ``nu`` is in cycles per shared-plane unit, so the
+    derivatives are per unit of shared-plane displacement.
 
     The dipoles use analytic Fourier-space derivatives. Finite differences
     can check these derivatives but are unavailable as a dipole option.
@@ -365,12 +372,12 @@ def template_position_columns(modes, transient_op, x, xp=None):
     """
     xp = np if xp is None else xp
     x = np.asarray(x, float)
-    theta = modes.point_source(x)             # vartheta(x), (side, side)
-    cols = [transient_op.apply(xp.asarray(theta)).real]       # T_{l1} = t-check
+    vartheta = modes.point_source(x)          # vartheta(x), (side, side)
+    cols = [transient_op.apply(xp.asarray(vartheta)).real]    # T_{l1} = t-check
     NUx, NUy = modes.freqs
     for nu in (NUx, NUy):                     # T_{l2}, T_{l3} = partial_i K-ring
         cols.append(transient_op.apply(
-            xp.asarray((-2j * np.pi) * nu * theta)).real)
+            xp.asarray((-2j * np.pi) * nu * vartheta)).real)
     return cols
 
 
@@ -399,9 +406,9 @@ def subtract(model: SceneModel, science: ScienceExposure
     either side of it are adjacent in the model, so a sky differing
     across opposite tile edges asks the band-limited scene for a step it
     cannot make, and the least-squares compromise rings into the interior
-    as ~1/distance (7% of the edge contrast at 1-2 px).  That static
-    residual of a non-periodic sky is a known, unmitigated limitation
-    (no gutter, edge taper, or special seam treatment is applied).
+    as ~1/distance (~7% of the edge contrast at 1-2 px).  That static
+    residual of a non-periodic sky is a known, unmitigated limitation: no
+    gutter or weight taper is applied at the tile seam.
 
     (2) No REPORTED pixel may see a periodic copy.  Science pixels whose
     plane positions fall outside the [0, L) box see the wrapped scene (and

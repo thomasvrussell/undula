@@ -12,25 +12,26 @@ core correctness guarantee.  Cost is (side^2)^3, so small tiles only.
 The following list pairs each construction with its equation in the paper.
 
 * Response rows (Eq. "row", factorized as Eq. "static-centered-transfer"
-  / "science-centered-transfer").  The profile factor W is evaluated
-  exactly: a transfer that carries a real-space kernel is
-  transported by direct quadrature of Eq. "kernel-transport" with
+  / "science-centered-transfer").  The centered transfer function W is evaluated
+  EXACTLY: a transfer that carries a real-space ePSF is
+  transported by BRUTE-FORCE quadrature of Eq. "kernel-transport" with
   the change of variables of Eq. "scene-transport",
 
-      W_i(nu) = sum_k P_{u_k}(delta_k) h^2 A(u_k) / A_conv
+      W_i(nu) = sum_k P_{u_k}(delta_k) h^2 j(u_k) / Omega_geo(u_i)
                 exp(2 pi i nu . (Gamma(u_k) - Gamma(u_i))),
 
-  u_k = u_i - delta_k, over the transfer's own ``kernel_samples(u_i)``
+  u_k = u_i - delta_k, over the transfer's own ``epsf_samples(u_i)``
   (deltas, values, cell area h^2) mapped through the geometry's exact map
-  Gamma (``mapping.forward``), A = |det D Gamma|, A_conv = A(u_i) for
+  Gamma (``mapping.forward``), j = |det D Gamma|, Omega_geo the receiving
+  pixel's geometric solid angle (``geometry.geometric_solid_angle``; j(u_i)
+  on a geometry without declared solid angles) for
   surface-brightness images, the only kind UNDULA takes -- one direct sum per pixel,
   independent of the NUFFT, the SVD compression and the bilinear
-  coefficient field of the operator.  On an affine geometry this is
-  P(J^T nu), and the
-  oracle evaluates func(nu @ J) there for func-based
-  transfers (exact for affine maps).  A func-only transfer on a
-  non-affine geometry raises, and so does an explicit
-  ``method="affine"`` there: no tile-centre
+  coefficient field of the operator.  On an affine geometry without
+  declared solid angles this is P(J^T nu), and the oracle keeps the
+  analytic rows func(nu @ J) there for func-based transfers (exact for
+  affine maps).  A func-only transfer on a non-affine geometry raises,
+  and so does an explicit ``method="affine"`` there: no tile-centre
   Jacobian is ever used.
 * The fit: H, rho (Eq. "gls-normal-equation"; joint Eq.
   "joint-normal-objects"), the exact k-round estimator of Eq.
@@ -105,8 +106,9 @@ def gaussian_transfer(sigma_psf: float):
     -----
     Sec. 5.1 (sec:workform), Computable Responses.
       sigma_psf  the width of a round Gaussian test ePSF (no paper counterpart)
-      returns    P(\bm\nu), the kernel's transfer at detector frequency; on an affine geometry the
-                   centered transfer function W_{i\alpha} is P(J^{\rm T}\bm\nu_\alpha)
+      returns    P(\bm\nu), the kernel's transfer at detector frequency; on an affine geometry
+                   without declared solid angles the centered transfer function W_{i\alpha} is
+                   P(J^{\rm T}\bm\nu_\alpha)
                    Eq. 108 (eq:static-centered-transfer)
     """
 
@@ -120,7 +122,7 @@ def gaussian_transfer(sigma_psf: float):
 def gaussian_kernel(sigma_psf: float):
     r"""Real-space density (per detector px^2) of the same round Gaussian
     ePSF at offsets delta = pixel centre - source (K, 2): the
-    ``ConstantTransfer(kernel=...)`` form of `gaussian_transfer`.
+    ``ConstantTransfer(epsf=...)`` form of `gaussian_transfer`.
 
     Paper
     -----
@@ -232,11 +234,11 @@ def refinement_estimates(H, rho, lam, refine):
                          "(undula.oracle.moore_penrose)")
     Hl = np.asarray(H) + lam * np.eye(H.shape[0])
     rho = np.asarray(rho)
-    f = np.linalg.solve(Hl, rho)
-    out = [f]
+    f_hat = np.linalg.solve(Hl, rho)
+    out = [f_hat]
     for _ in range(int(refine)):
-        f = np.linalg.solve(Hl, rho + lam * f)
-        out.append(f)
+        f_hat = np.linalg.solve(Hl, rho + lam * f_hat)
+        out.append(f_hat)
     return out
 
 
@@ -321,22 +323,22 @@ def _psd_solve(Delta, R):
         return np.linalg.pinv(Delta, hermitian=True) @ R
 
 
-def _calibrated_weight(Delta, tau):
-    """Eq. "flux-weight" on the valid pixels: Z = Delta^+ tau,
-    script-G = tau^H Z (K x K template calibration matrix), omega =
+def _calibrated_weight(Delta, T_trans):
+    """Eq. "flux-weight" on the valid pixels: Z = Delta^+ T_trans,
+    script-G = T_trans^H Z (K x K template calibration matrix), omega =
     Z (script-G^{-1})[:, 0], information 1 / (script-G^{-1})^{11}."""
-    tau = np.asarray(tau, float).reshape(Delta.shape[0], -1)
-    Z = _psd_solve(Delta, tau)
-    G = tau.T @ Z
+    T_trans = np.asarray(T_trans, float).reshape(Delta.shape[0], -1)
+    Z = _psd_solve(Delta, T_trans)
+    G = T_trans.T @ Z
     Ginv = np.linalg.inv(G)
     return Z @ Ginv[:, 0], G, float(1.0 / Ginv[0, 0])
 
 
-def _baseline_information(theta, tau):
-    """I^inf = 1 / [(script-G^inf)^{-1}]^{11}, script-G^inf = tau^H Theta^+ tau
+def _baseline_information(theta, T_trans):
+    """I^inf = 1 / [(script-G^inf)^{-1}]^{11}, script-G^inf = T_trans^H Theta^+ T_trans
     with a diagonal Theta (Eqs. "ideal-reference-weight", "ideal-reference-snr")."""
-    tau = np.asarray(tau, float).reshape(theta.size, -1)
-    G = tau.T @ (tau / theta[:, None])
+    T_trans = np.asarray(T_trans, float).reshape(theta.size, -1)
+    G = T_trans.T @ (T_trans / theta[:, None])
     return float(1.0 / np.linalg.inv(G)[0, 0])
 
 
@@ -364,7 +366,7 @@ class _LinearMap:
 
 
 def _area(mapping, u, step):
-    """A(u) = |det D Gamma(u)| (plane px^2 per detector px^2): exact for an
+    """j(u) = |det D Gamma(u)| (plane units^2 per detector px^2): exact for an
     affine map, the mapping's own ``area`` otherwise (analytic where its
     Jacobian is, else central differences of the exact map with the stamp's
     sample spacing as the step, as the operator's evaluator does)."""
@@ -384,11 +386,11 @@ def _area(mapping, u, step):
     return np.abs(dx[:, 0] * dy[:, 1] - dy[:, 0] * dx[:, 1])
 
 
-def _has_kernel(transfer) -> bool:
-    hk = getattr(transfer, "has_kernel", None)
-    if hk is not None:
-        return bool(hk)
-    return callable(getattr(transfer, "kernel_samples", None))
+def _has_epsf(transfer) -> bool:
+    he = getattr(transfer, "has_epsf", None)
+    if he is not None:
+        return bool(he)
+    return callable(getattr(transfer, "epsf_samples", None))
 
 
 def _consistent(transfer, geometry):
@@ -435,9 +437,9 @@ class DenseOracle:
         r"""Dense (Nsamp, side^2) response matrix of one exposure,
         A[i, alpha] = W_i(nu_alpha) e^{2 pi i nu_alpha . x_i} (Eqs. "row",
         "static-centered-transfer").  ``method``: "auto" (the operator's
-        choice: exact transport for a kernel-carrying varying transfer and
+        choice: exact transport for an ePSF-carrying varying transfer and
         for any transfer on a non-affine geometry, func(nu @ J) otherwise),
-        "exact" (brute-force transport, needs ``kernel_samples``) or
+        "exact" (brute-force transport, needs ``epsf_samples``) or
         "affine" (func(nu @ J), exact only on an affine geometry, and
         refused with a ValueError on a non-affine one: the geometry's
         single Jacobian would be a tile-centre approximation, which is
@@ -471,16 +473,16 @@ class DenseOracle:
             selected._receiver_mask = np.frombuffer(
                 np.ones(int(active.sum()), bool).tobytes(), bool
             )
-            W = self.profile_factor(transfer, selected, method=method)
+            W = self.centered_transfer(transfer, selected, method=method)
             rows[active] = W * np.exp(2j * np.pi * (selected.positions @ self.nu.T))
             return rows
-        W = self.profile_factor(transfer, geometry, method=method)
+        W = self.centered_transfer(transfer, geometry, method=method)
         phase = np.exp(2j * np.pi * (np.asarray(geometry.positions, float)
                                      @ self.nu.T))
         return W * phase
 
-    def profile_factor(self, transfer, geometry, method="auto") -> np.ndarray:
-        r"""The profile factor W (Nsamp, side^2) of Eq.
+    def centered_transfer(self, transfer, geometry, method="auto") -> np.ndarray:
+        r"""The centered transfer function W (Nsamp, side^2) of Eq.
         "static-centered-transfer", band-masked (see `rows`).
 
         Paper
@@ -488,7 +490,7 @@ class DenseOracle:
         Sec. 5.1 (sec:workform), Computable Responses.
           transfer, geometry
                           as in `rows`
-          returns         the centered transfer function W_{i\alpha} (the profile factor; science
+          returns         the centered transfer function W_{i\alpha} (science
                             pixels W_{\ell\alpha}), zero outside \mathcal F_L
                             Eq. 108 (eq:static-centered-transfer),
                             Eq. 110 (eq:science-centered-transfer)
@@ -506,24 +508,30 @@ class DenseOracle:
             return self._exact_profile(tr, geometry)
         return self._affine_profile(tr, geometry)
 
+    @property
+    def profile_factor(self):
+        raise AttributeError(
+            "DenseOracle.profile_factor was renamed to DenseOracle.centered_transfer"
+        )
+
     @staticmethod
     def _uses_exact(transfer, geometry) -> bool:
         affine = bool(getattr(geometry, "is_affine", True))
-        kernel = _has_kernel(transfer)
+        epsf = _has_epsf(transfer)
         if getattr(geometry, "has_geometric_solid_angle", False):
-            if not kernel:
-                raise ValueError("explicit geometric solid angles require a sampled kernel")
+            if not epsf:
+                raise ValueError("explicit geometric solid angles require a sampled ePSF")
             return True
         varying = isinstance(transfer, VaryingTransfer)
-        if varying and kernel:
+        if varying and epsf:
             return True
         if affine:
-            # a kernel-only constant transfer has no func(nu @ J): transport it
-            return (not varying and kernel
+            # an ePSF-only constant transfer has no func(nu @ J): transport it
+            return (not varying and epsf
                     and getattr(transfer, "func", 0) is None)
-        if not kernel:
+        if not epsf:
             raise ValueError(
-                "this transfer has no real-space kernel (kernel_samples), so it "
+                "this transfer has no real-space ePSF (epsf_samples), so it "
                 "cannot be transported through a non-affine detector-to-plane "
                 "map (Eq. 'kernel-transport'); the oracle never substitutes a "
                 "tile-centre Jacobian")
@@ -533,26 +541,26 @@ class DenseOracle:
         if getattr(geometry, "has_geometric_solid_angle", False):
             raise ValueError(
                 "method='affine' cannot omit independently declared geometric solid "
-                "angles; use method='auto' or method='exact' with a sampled kernel")
+                "angles; use method='auto' or method='exact' with a sampled ePSF")
         if not bool(getattr(geometry, "is_affine", True)):
             raise ValueError(
-                "method='affine' evaluates the profile factor as P(J^T nu) with the "
+                "method='affine' evaluates the centered transfer as P(J^T nu) with the "
                 "geometry's single Jacobian J, which is exact only for an affine "
                 "detector-to-plane map; this geometry's map is not affine.  Use "
                 "method='exact' (the brute-force transport of Eq. 'kernel-transport', "
-                "which needs the transfer's kernel_samples) or method='auto' "
+                "which needs the transfer's epsf_samples) or method='auto' "
                 "(no tile-centre Jacobian)")
         nu_det = self.nu @ np.asarray(geometry.jacobian, float)
         if isinstance(transfer, VaryingTransfer):
-            P = np.stack([np.asarray(transfer.func(x, nu_det))
+            W = np.stack([np.asarray(transfer.func(x, nu_det))
                           for x in geometry.positions])
-            return P * self.band[None, :]
+            return W * self.band[None, :]
         if hasattr(transfer, "affine_transfer"):
-            P = transfer.affine_transfer(nu_det, geometry)
+            W = transfer.affine_transfer(nu_det, geometry)
         else:
-            P = transfer(nu_det)
-        P = np.asarray(P) * self.band
-        return np.repeat(P[None, :], geometry.nsamp, axis=0)
+            W = transfer(nu_det)
+        W = np.asarray(W) * self.band
+        return np.repeat(W[None, :], geometry.nsamp, axis=0)
 
     @staticmethod
     def _transport_frame(transfer, geometry):
@@ -576,14 +584,14 @@ class DenseOracle:
         """Brute-force quadrature of Eq. "kernel-transport" per pixel (see the
         module docstring); the exponential is factorized exactly over the
         integer mode grid, exp(2 pi i (kx sx + ky sy) / L) = Ex Ey."""
-        if not callable(getattr(transfer, "kernel_samples", None)):
+        if not callable(getattr(transfer, "epsf_samples", None)):
             raise ValueError("the exact transport needs the transfer's "
-                             "kernel_samples(u) (contract C3)")
+                             "epsf_samples(u)")
         mapping, U = self._transport_frame(transfer, geometry)
         L, k, side = float(self.modes.L), self._k, self.modes.side
         W = np.empty((U.shape[0], side, side), complex)
         for i, u in enumerate(U):
-            d, v, ca = transfer.kernel_samples(u)
+            d, v, ca = transfer.epsf_samples(u)
             d = np.asarray(d, float).reshape(-1, 2)
             v = np.asarray(v, float).ravel()
             ca = float(ca)
@@ -759,7 +767,7 @@ class DenseOracle:
         tr = science.transient_transfer
         self.B_tr = self.B if tr is None else self.rows(tr, science.geometry)
         w, var_si, var_ph, comp = _variances(science)
-        self.xi_w, self.xi_var, self.xi_phys = w, var_si, var_ph
+        self.w_si, self.xi_var, self.xi_phys = w, var_si, var_ph
         self.science_component = comp
         self.science = science
         return self
@@ -819,7 +827,7 @@ class DenseOracle:
         """Xi (physical) or Xi~ (scene-independent) diagonal, 0 on masked."""
         comp = _component(component)
         if not hasattr(self, "xi_var"):          # science system set by hand
-            w = self.xi_w
+            w = self.w_si
             self.xi_var = np.where(w > 0, 1.0 / np.where(w > 0, w, 1.0), 0.0)
         return getattr(self, "xi_phys", self.xi_var) if comp == "physical" \
             else self.xi_var
@@ -848,7 +856,7 @@ class DenseOracle:
           H_\lambda^{-1} for \Pi) has no paper counterpart; the paper's \Pi is
           Eq. 44 (eq:scene-covariance).
         """
-        sel = np.flatnonzero(self.xi_w > 0)
+        sel = np.flatnonzero(self.w_si > 0)
         Bv = self.B[sel]
         Pi = self.scene_cov(covariance, component)
         Delta = np.diag(self._xi(component)[sel]) + (Bv @ Pi @ Bv.conj().T).real
@@ -867,7 +875,7 @@ class DenseOracle:
                      V=I  Eq. 49 (eq:flux-weight)
         """
         Delta, sel = self.delta_cov(covariance, component)
-        w = np.zeros(self.xi_w.size)
+        w = np.zeros(self.w_si.size)
         w[sel] = _psd_solve(Delta, np.asarray(d, float).ravel()[sel])
         return w
 
@@ -896,7 +904,7 @@ class DenseOracle:
         Delta, sel = self.delta_cov(covariance, component)
         T = self.template_triplet(x_adopted)[sel]
         om, G, info = _calibrated_weight(Delta, T)
-        return _embed(om, sel, self.xi_w.size), G, info
+        return _embed(om, sel, self.w_si.size), G, info
 
     def scene_independent_weight(self, x_adopted,
                                  covariance="exact"):
@@ -1055,16 +1063,22 @@ class DenseJointOracle:
         """
         return self.base.rows(transfer, geometry, method=method)
 
-    def profile_factor(self, transfer, geometry, method="auto"):
-        r"""The profile factor of one exposure (`DenseOracle.profile_factor`).
+    def centered_transfer(self, transfer, geometry, method="auto"):
+        r"""The centered transfer function of one exposure (`DenseOracle.centered_transfer`).
 
         Paper
         -----
         Sec. 5.1 (sec:workform), Computable Responses.
-          returns  the centered transfer function W_{i\alpha} (as `DenseOracle.profile_factor`)
+          returns  the centered transfer function W_{i\alpha} (as `DenseOracle.centered_transfer`)
                      Eq. 108 (eq:static-centered-transfer), Eq. 110 (eq:science-centered-transfer)
         """
-        return self.base.profile_factor(transfer, geometry, method=method)
+        return self.base.centered_transfer(transfer, geometry, method=method)
+
+    @property
+    def profile_factor(self):
+        raise AttributeError(
+            "DenseJointOracle.profile_factor was renamed to DenseJointOracle.centered_transfer"
+        )
 
     def fit(self, references, sciences, positions, ridge_rel=1e-6,
             refine=0):

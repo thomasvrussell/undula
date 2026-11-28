@@ -39,18 +39,18 @@ __all__ = ["EFFECTIVE_PSF_PAD_MIN",
 
 @dataclass(frozen=True)
 class TileDefinition:
-    r"""The shared tangent-plane frame of one analysis tile.
+    r"""The shared tangent-plane frame of one tile.
 
     center_ra, center_dec : tangent point (deg, ICRS).
-    pixel_scale           : plane unit in arcsec (the native science
-                            pixel scale).
+    plane_scale           : shared-plane coordinate unit in arcsec (typically
+                            the native science pixel scale).
     L                     : tile side in plane units.
     position_angle        : orientation of the plane +y axis, deg E of N.
 
     Paper
     -----
     Sec. 2 (sec:model), The data model.
-      center_ra, center_dec, position_angle, pixel_scale
+      center_ra, center_dec, position_angle, plane_scale
                    the tangent point, orientation and coordinate scale of the
                    shared plane \Omega   Sec. 2 (sec:model)
       L            the side L of the fundamental tile \mathcal T_L
@@ -61,9 +61,16 @@ class TileDefinition:
 
     center_ra: float
     center_dec: float
-    pixel_scale: float
+    plane_scale: float
     L: int
     position_angle: float = 0.0
+
+    @property
+    def pixel_scale(self):
+        raise AttributeError(
+            "TileDefinition.pixel_scale was renamed to TileDefinition.plane_scale "
+            "(shared-plane coordinate unit in arcsec)"
+        )
 
     def plane_wcs(self):
         r"""The tile's own astropy WCS: plane coords (x, y) in [0, L).
@@ -82,30 +89,40 @@ class TileDefinition:
         w.wcs.ctype = ["RA---TAN", "DEC--TAN"]
         w.wcs.crval = [self.center_ra, self.center_dec]
         w.wcs.crpix = [self.L / 2 + 1, self.L / 2 + 1]   # FITS 1-based
-        scale = self.pixel_scale / 3600.0
+        scale = self.plane_scale / 3600.0
         pa = np.radians(self.position_angle)
         w.wcs.cd = scale * np.array(
             [[-np.cos(pa), np.sin(pa)], [np.sin(pa), np.cos(pa)]])
         return w
 
 
-def tile_definition(center, pixel_scale, L,
-                    position_angle=0.0) -> TileDefinition:
+def tile_definition(center, plane_scale=None, L=None,
+                    position_angle=0.0, **kwargs) -> TileDefinition:
     r"""Build a TileDefinition from a SkyCoord (or (ra, dec) in deg).
 
     Paper
     -----
     Sec. 2 (sec:model), The data model.
-      center, pixel_scale, position_angle
+      center, plane_scale, position_angle
                    the tangent point, coordinate scale and orientation of the
                    shared plane \Omega   Sec. 2 (sec:model)
       L            the side L of the tile \mathcal T_L   Sec. 2.2 (sec:finite-scene)
     """
+    if "pixel_scale" in kwargs:
+        raise TypeError(
+            "tile_definition(..., pixel_scale=...) was renamed to plane_scale=..."
+        )
+    if kwargs:
+        raise TypeError(
+            f"tile_definition() got an unexpected keyword argument {next(iter(kwargs))!r}"
+        )
+    if plane_scale is None or L is None:
+        raise TypeError("tile_definition() requires plane_scale and L")
     try:
         ra, dec = float(center.ra.deg), float(center.dec.deg)
     except AttributeError:
         ra, dec = float(center[0]), float(center[1])
-    return TileDefinition(ra, dec, float(pixel_scale), int(L),
+    return TileDefinition(ra, dec, float(plane_scale), int(L),
                           float(position_angle))
 
 
@@ -134,7 +151,7 @@ def wcs_geometry(exposure_wcs, tile: TileDefinition, shape,
                    measures it).  The geometry is then built on the
                    reference chief-ray projection S = W o H and its type
                    reads "chief-ray".
-    margin       : plane border in plane pixels, POSITIVE OUTWARD: the kept
+    margin       : plane border in plane units, POSITIVE OUTWARD: the kept
                    box is [-margin, L + margin).  A NEGATIVE margin
                    SHRINKS the box away from the periodic seam; the default
                    0 places the box up to the seam.
@@ -146,13 +163,12 @@ def wcs_geometry(exposure_wcs, tile: TileDefinition, shape,
                    coverage the caller checks instead. Rectangular reporting
                    uses ``wcs_rectangle_geometry`` and masks outside-tile cells.
 
-    The periodic tile seam receives no special treatment (no gutter or
-    edge taper).  Every fitted pixel keeps
-    its full weight up to the seam.  Known, accepted limitation: a sky
-    that differs across opposite tile edges asks the periodic model for
-    a step between two samples the model treats as adjacent; the
-    least-squares compromise rings into the interior as ~1/distance, so
-    a static residual can appear far from the seam unmitigated.
+    The periodic tile seam receives no special treatment (no gutter and no
+    weight taper): every fitted pixel keeps its full weight up to the seam.
+    Known limitation: a sky that differs across opposite tile edges asks the
+    periodic model for a step between two samples the model treats as
+    adjacent; the least-squares compromise rings into the interior as
+    ~1/distance, so a static residual can appear away from the seam.
 
     REPORTING is a separate condition with a separate number: the
     valid delivered pixels must lie on the tile. A native rectangle retains
@@ -183,10 +199,10 @@ def wcs_geometry(exposure_wcs, tile: TileDefinition, shape,
                    are transported   Eq. 1 (eq:detector-to-shared),
                    Eq. 4 (eq:kernel-transport), Eq. 7 (eq:science-kernel-transport);
                    the indices of the pixels kept
-    Beyond the paper: ``wcs_position_type`` and ``wcs_offset_vector`` (no
-      paper equation; they serve the consistency of the
-      PSF's origin with the WCS; the note's Figure 7); the tile-centre
-      Jacobian stored with the geometry (a diagnostic).
+    Beyond Secs. 2-6: ``wcs_position_type`` and ``wcs_offset_vector`` (no
+      paper equation; they align the PSF origin with the WCS; applied in the
+      paper's JWST demonstration, Sec. 8.1 (sec:jwst-reduction)); the
+      tile-centre Jacobian stored with the geometry (a diagnostic).
     """
     from astropy.wcs import WCS  # noqa: F401  (import check)
 
@@ -277,7 +293,8 @@ def effective_psf(stamp, oversample, charge_diffusion=None, *, pad=None) -> np.n
     assume their input stamp already IS the effective PSF (pixel
     integration and detector charge diffusion included, as in empirical
     Anderson-King / photutils ePSFs -- which, however, store oversample^2
-    times UNDULA's stamp normalization; see ``undula.io.level2``).  Raw
+    times UNDULA's stamp normalization; see the ePSF convention rule in
+    ``undula.io._level2.stamps`` (block comment 'ePSF models')).  Raw
     oversampled optical PSFs (e.g. STPSF/WebbPSF calc_psf OVERSAMP /
     OVERDIST output) are NOT effective PSFs. Supported NIRCam OVERDIST
     must use prepare_stpsf_overdist first: it converts angular density
@@ -372,8 +389,9 @@ def epsf_transfer(stamp, oversample, center=None, *,
     geometric solid angle enters the complete kernel during construction.
 
     Paper: detector-sample defines the complete receiving-pixel response;
-    kernel-transport composes it with the detector-to-plane map. ``rank``,
-    ``tol`` and ``build_grid`` control static-transfer-compression.
+    kernel-transport composes it with the inverse detector-to-plane map,
+    K_i = kappa_i o Gamma_a^{-1}.
+    ``rank``, ``tol`` and ``build_grid`` control static-transfer-compression.
     """
     return EPSFTransfer(stamp, oversample, center=center,
                         psf_gauge=psf_gauge,
@@ -406,10 +424,10 @@ def gridded_epsf_transfer(stamps, grid_x, grid_y, oversample, exposure_wcs=None,
     Paper: detector-sample, kernel-transport and static-transfer-compression
     define the response, transport and numerical representation respectively.
     """
-    S = np.asarray(stamps, float)
-    if S.ndim != 4:
+    stamps_arr = np.asarray(stamps, float)
+    if stamps_arr.ndim != 4:
         raise ValueError(f"stamps must be (len(grid_y), len(grid_x), ny, nx), "
-                         f"got {S.shape}")
+                         f"got {stamps_arr.shape}")
     mapping = None
     if exposure_wcs is not None:
         if tile is None:
@@ -417,7 +435,7 @@ def gridded_epsf_transfer(stamps, grid_x, grid_y, oversample, exposure_wcs=None,
         mapping = WCSMapping(exposure_wcs, tile.plane_wcs(), origin=origin)
     origins = None if center is None else np.array([float(center[0]),
                                                      float(center[1])])
-    return GriddedEPSFTransfer(S, grid_x, grid_y, oversample, origins=origins,
+    return GriddedEPSFTransfer(stamps_arr, grid_x, grid_y, oversample, origins=origins,
                                mapping=mapping,
                                psf_gauge=psf_gauge, extrapolation=extrapolation,
                                source_field_bounds=source_field_bounds,

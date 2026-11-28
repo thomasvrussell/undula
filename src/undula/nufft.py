@@ -137,8 +137,9 @@ class GriddingNufft2D:
     ``sigma`` (fine-grid upsampling), ``m`` (kernel width in fine-grid
     cells) and ``tau`` (kernel spread) are code names of the gridding
     scheme only: they are unrelated to the paper's science-pixel index m
-    (Sec. 2.1) and the physical reference variances sigma_i (the diagonal
-    of Sigma, Eq. "physical-noise-covariances").
+    (Sec. 2.1), its transformed transient template tau_p (Sec. 3.1,
+    sec:operator) and its physical covariance Sigma
+    (Eq. 43 (eq:physical-noise-covariances)).
 
     Paper
     -----
@@ -477,14 +478,11 @@ class FinufftNufft2D:
 
     def _gpu_plan_pair(self, shape, **extra):
         """One (type-2, type-1) cuFINUFFT plan pair, defaulting to the
-        shared-memory spread/interp kernel (gpu_method=2): cuFINUFFT's
-        auto choice takes the global-memory method for tile-sized
-        problems, which is ~3x slower end-to-end at L = 256 (with
-        bit-identical results) and never faster at L = 1024.  The default
-        pair also selects the global-memory kernel evaluation
-        (gpu_kerevalmeth=0), which gives faster type-1/type-2 evaluation
-        at the same transform accuracy;
-        it is kept when the shared-memory method is demoted.
+        shared-memory spread/interp kernel (gpu_method=2) and direct
+        kernel evaluation (gpu_kerevalmeth=0), which are faster than
+        cuFINUFFT's auto global-memory default on tile-sized grids and
+        keep the same transform accuracy; gpu_kerevalmeth=0 is retained
+        if shared memory is demoted.
         Explicit ``plan_opts`` override either default; if a plan
         rejects SM (some geometries do), the method default is demoted
         for this instance and the pair is rebuilt with the caller's
@@ -702,8 +700,9 @@ def make_nufft(L, kmax, points, xp=None, backend="auto", eps=1e-9,
                    forward and adjoint actions
                    Eq. 112 (eq:static-forward-nufft-action),
                    Eq. 113 (eq:static-adjoint-nufft-action)
-    Beyond the paper: ``backend`` and the NUFFT tolerance (``eps``; the gridding
-      fallback about 1e-8), which Sec. 5.2 (sec:response-actions) does not fix.
+    Beyond the paper: ``backend`` and the NUFFT tolerance (``eps``; the built-in
+      gridding engine, ``backend='gridding'``, about 1e-8), which
+      Sec. 5.2 (sec:response-actions) does not fix.
     """
     if np.dtype(dtype) != np.dtype('complex128'):
         raise ValueError('only complex128 double-precision NUFFTs are supported')
@@ -734,7 +733,7 @@ def type1_sum(L, kmax, points, strengths, *, isign=+1, eps=1e-12,
               backend="auto", device="cpu", info=None, mode_indices=None):
     r"""F[ky, kx] = sum_j c_j exp(isign 2 pi i (kx x_j + ky y_j) / L) on the
     (side, side) mode grid, k = -kmax..kmax per axis (axis 0 <-> y, the
-    ``undula.modes`` layout), for arbitrary real points (plane px).
+    ``undula.modes`` layout), for arbitrary real points (plane units).
 
     The phase is exactly periodic in each coordinate with period L, so
     the points are wrapped into one period first (exact).  Evaluated by
@@ -761,8 +760,9 @@ def type1_sum(L, kmax, points, strengths, *, isign=+1, eps=1e-12,
       points, strengths
                    when `undula.response` evaluates a build node: the transported
                    kernel samples \Gamma_a(\bm u_k) - \Gamma_a(\bm u_i) and their weights
-                   (kernel value x cell area x area factor, over the pixel's unit
-                   conversion)   Eq. 4 (eq:kernel-transport)
+                   (ePSF value x cell area x area factor j, divided by the pixel's
+                   geometric solid angle Omega_geo,i, i.e. times the unit conversion
+                   1/Omega_geo,i of Sec. 2.1)   Eq. 4 (eq:kernel-transport)
       returns      with isign = +1, the centered transfer function W_{i\alpha} of that
                    node on the mode grid   Eq. 108 (eq:static-centered-transfer)
     Beyond the paper: the tolerance ``eps`` (1e-12 for the node evaluation,

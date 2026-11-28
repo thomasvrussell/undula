@@ -6,7 +6,9 @@ One `ResponseOperator` realizes the response map of one exposure
 use the same class): forward
     (A coeff)[i] = sum_r z_i^r sum_k (calW_r band coeff)[k]
                    e^{+2 pi i nu_k . x_i}
-(r_{W,a} = 1, z = 1 for a constant transfer) via one type-2 NUFFT per
+(r_{W,a} = 1, z = 1 on the rank-1 path: a constant transfer on an affine
+geometry with no distinct receiving area; see 'Which profile factor'
+below) via one type-2 NUFFT per
 expansion term (Eq. "static-forward-nufft-action"; Table 1 action R1,
 R3 on a science exposure), and its exact adjoint via type-1 NUFFTs
 (Eq. "static-adjoint-nufft-action"; action R2, R4 on a science
@@ -317,7 +319,7 @@ class ResponseOperator:
 
     Parameters
     ----------
-    modes    : ModeSet of the analysis tile.
+    modes    : ModeSet of the tile.
     geometry : ExposureGeometry (positions, the exact detector-to-plane
                mapping and detector positions; see ``undula.geometry``).
     transfer : ConstantTransfer-like callable or VaryingTransfer.
@@ -328,7 +330,10 @@ class ResponseOperator:
                before building a transfer/operator. Defaults to unit weights
                on the geometry's valid receiving rows.
     xp       : numpy (default) or cupy.
-    backend, eps, nufft_m, nufft_sigma : NUFFT construction options.
+    backend, eps, nufft_m, nufft_sigma, upsampfac, plan_opts : NUFFT
+               construction options (upsampfac: the FINUFFT upsampling
+               factor, None for the library default; plan_opts: further
+               cuFINUFFT plan options, used on the GPU only).
     stream   : optional cupy.cuda.Stream (GPU only) owning every launch
                this operator makes: its cuFINUFFT plans are bound to
                the stream and its applications run inside a
@@ -473,11 +478,11 @@ class ResponseOperator:
             # receiving angular area equal its coordinate Jacobian.
             if not hasattr(transfer, "expansion"):
                 raise ValueError(
-                    "a plain transfer callable has no real-space kernel, so it "
+                    "a plain transfer callable has no real-space ePSF, so it "
                     "cannot evaluate exact transport through a non-affine "
                     "map or an explicit geometric solid angle "
                     "(Eq. 'kernel-transport'); use "
-                    "ConstantTransfer(func, kernel=...) or a stamp-based "
+                    "ConstantTransfer(func, epsf=...) or a stamp-based "
                     "transfer (undula.io.epsf_transfer).  A tile-centre "
                     "Jacobian is never used in its place")
             basis, field, rec = transfer.expansion(
@@ -493,14 +498,16 @@ class ResponseOperator:
             self.transfer_record.update(rec)
         else:
             # constant transfer, affine geometry: the rank-1 path, bit for
-            # bit (the exact transport is |det J| P(J^T nu) here)
+            # bit: the exact transport |det J| P(J^T nu) / Omega_geo reduces to
+            # P(J^T nu) here, since Omega_geo = |det J| (P is the transfer
+            # before the divisor; response.py)
             nu_det = modes.freqs_flat @ geometry.jacobian
             if hasattr(transfer, "affine_transfer"):
-                P = transfer.affine_transfer(nu_det, geometry)
+                W = transfer.affine_transfer(nu_det, geometry)
             else:
-                P = transfer(nu_det)
-            P = np.asarray(P).reshape(modes.side, modes.side)
-            self.Ws = [self.xp.asarray((P * band).astype(self.dtype))]
+                W = transfer(nu_det)
+            W = np.asarray(W).reshape(modes.side, modes.side)
+            self.Ws = [self.xp.asarray((W * band).astype(self.dtype))]
             self.Z = (None if np.all(active) else
                       self.xp.asarray(active[:, None].astype(self.dtype)))
             self.transfer_record.update(path="rank-1 affine", rank=1)
@@ -652,7 +659,7 @@ class ResponseOperator:
 
     def _scope(self):
         """Event-ordered private-stream scope (no-op without a stream,
-        and reentrant: composed methods -- gram_apply calling apply --
+        and reentrant: composed methods -- normal_term_apply calling apply --
         skip the inner scope so each outermost call pays exactly one
         event pair)."""
         if hasattr(self.nufft, "_check_device"):
@@ -911,7 +918,7 @@ class ResponseOperator:
         out *= 0.5                              # the Hermitian part, exactly Hermitian
         return out
 
-    def _packed_gram(self, st, coeffs, watch=True):
+    def _packed_normal_term(self, st, coeffs, watch=True):
         """A^H Sigma~^{-1} A on a batch of (M, side, side) grids by the
         packed route in one pass.  The forward's pixel vectors are exactly
         real, so the adjoint takes their weighted real part directly: no
@@ -921,7 +928,7 @@ class ResponseOperator:
         y = self._packed_forward(st, coeffs, watch=watch)
         return self._packed_backward(st, self.weights * y.real)
 
-    def _packed_gram_shape(self, coeffs, many):
+    def _packed_normal_term_shape(self, coeffs, many):
         """The packed state when the route is active and ``coeffs`` has the
         mode-grid shape it acts on (a grid, or a non-empty batch of grids),
         else None."""
@@ -1071,7 +1078,7 @@ class ResponseOperator:
         with self._scope():
             return self.adjoint(self.weights * vals)
 
-    def gram_apply(self, coeff):
+    def normal_term_apply(self, coeff):
         r"""One exposure's weighted normal application
         A^H Sigma~^{-1} A coeff (coeff = the paper's h^alpha).
 
@@ -1091,17 +1098,23 @@ class ResponseOperator:
         Formula, Eq. 120 (eq:static-matrix-free-action):
           H_{\alpha\beta}h^\beta = A_{i\alpha}^*(\widetilde\Sigma^{-1})^{ij}(A_{j\beta}h^\beta)
         """
-        st = self._packed_gram_shape(coeff, many=False)
+        st = self._packed_normal_term_shape(coeff, many=False)
         with self._scope():
             if st is not None:
-                return self._packed_gram(st, coeff[None])[0]
+                return self._packed_normal_term(st, coeff[None])[0]
             return self.adjoint_weighted(self.apply(coeff))
+
+    @property
+    def gram_apply(self):
+        raise AttributeError(
+            "ResponseOperator.gram_apply was renamed to ResponseOperator.normal_term_apply"
+        )
 
     # -- async variants (NormalOperator overlap) --------------------------
     # The safe scope above rejoins the caller's stream on exit, which
     # would chain exposure k+1's entry behind exposure k's exit wait
     # and serialize the streams again.  These variants instead return
-    # (term, completion event) and leave the rejoin to the consumer:
+    # (part, completion event) and leave the rejoin to the consumer:
     # NormalOperator waits on every event only at the final reduction,
     # so distinct-stream exposures truly overlap.
 
@@ -1127,19 +1140,19 @@ class ResponseOperator:
             done.record(self.stream)
         return out, done
 
-    def _gram_apply_async(self, coeff, watch=True):
-        st = self._packed_gram_shape(coeff, many=False)
+    def _normal_term_apply_async(self, coeff, watch=True):
+        st = self._packed_normal_term_shape(coeff, many=False)
         if st is not None:
             return self._run_async(
-                lambda: self._packed_gram(st, coeff[None], watch=watch)[0])
+                lambda: self._packed_normal_term(st, coeff[None], watch=watch)[0])
         return self._run_async(
             lambda: self.adjoint_weighted(self.apply(coeff)))
 
-    def _gram_apply_many_async(self, coeffs, watch=True):
-        st = self._packed_gram_shape(coeffs, many=True)
+    def _normal_term_apply_many_async(self, coeffs, watch=True):
+        st = self._packed_normal_term_shape(coeffs, many=True)
         if st is not None:
             return self._run_async(
-                lambda: self._packed_gram(st, coeffs, watch=watch))
+                lambda: self._packed_normal_term(st, coeffs, watch=watch))
         return self._run_async(
             lambda: self.adjoint_weighted_many(self.apply_many(coeffs)))
 
@@ -1231,7 +1244,7 @@ class ResponseOperator:
         with self._scope():
             return self.adjoint_many(self.weights * vals)
 
-    def gram_apply_many(self, coeffs):
+    def normal_term_apply_many(self, coeffs):
         r"""A^H Sigma~^{-1} A coeffs on a batch of (M, side, side) mode
         grids.
 
@@ -1242,16 +1255,23 @@ class ResponseOperator:
           returns      this exposure's term of H_{\alpha\beta}h^\beta for each, action S1
                        of Table 1 (tab:actions)   Eq. 120 (eq:static-matrix-free-action)
         """
-        st = self._packed_gram_shape(coeffs, many=True)
+        st = self._packed_normal_term_shape(coeffs, many=True)
         with self._scope():
             if st is not None:
-                return self._packed_gram(st, coeffs)
+                return self._packed_normal_term(st, coeffs)
             return self.adjoint_weighted_many(self.apply_many(coeffs))
 
-    def gram_diag(self, weights=None):
+    @property
+    def gram_apply_many(self):
+        raise AttributeError(
+            "ResponseOperator.gram_apply_many was renamed to "
+            "ResponseOperator.normal_term_apply_many"
+        )
+
+    def normal_term_diag(self, weights=None):
         r"""Exact diagonal of A^H diag(g) A on the mode grid (real
         (side, side)):
-        H_kk = sum_i g_i |W_i(k)|^2 = sum_{r,s} F[r,s] conj(W_r) W_s
+        H_kk = sum_i g_i |W_i(k)|^2 = sum_{r,s} F[r,s] conj(calW_r) calW_s
         with F = Z^H diag(g) Z (F = [[sum g]] when constant).
 
         weights : optional flat (Nsamp,) pixel diagonal g replacing the
@@ -1284,6 +1304,12 @@ class ResponseOperator:
             for s in range(self.rank):
                 d = d + (F[r, s] * xp.conj(self.Ws[r]) * self.Ws[s]).real
         return d
+
+    @property
+    def gram_diag(self):
+        raise AttributeError(
+            "ResponseOperator.gram_diag was renamed to ResponseOperator.normal_term_diag"
+        )
 
 
 _CPU_POOL = None
@@ -1346,15 +1372,15 @@ def cpu_action_threads(n_terms):
     return max(1, min(int(n_terms), available))
 
 
-def _cpu_map(fn, terms):
-    """``[fn(term) for term in terms]``, on worker threads when
+def _cpu_map(fn, members):
+    """``[fn(member) for member in members]``, on worker threads when
     `cpu_action_threads` allows.  The results come back in the order of
-    ``terms``, so a sum formed from them is bit for bit the serial sum."""
+    ``members``, so a sum formed from them is bit for bit the serial sum."""
     global _CPU_POOL
-    terms = list(terms)
-    workers = cpu_action_threads(len(terms))
+    members = list(members)
+    workers = cpu_action_threads(len(members))
     if workers <= 1:
-        return [fn(term) for term in terms]
+        return [fn(member) for member in members]
     with _CPU_POOL_LOCK:
         if _CPU_POOL is None or _CPU_POOL._max_workers < workers:
             from concurrent.futures import ThreadPoolExecutor
@@ -1362,19 +1388,19 @@ def _cpu_map(fn, terms):
             _CPU_POOL = ThreadPoolExecutor(max_workers=workers,
                                            thread_name_prefix="undula-cpu")
         pool = _CPU_POOL
-    return list(pool.map(fn, terms))
+    return list(pool.map(fn, members))
 
 
-def _watch_flags(terms):
-    """One flag per term of a normal action: True for the FIRST term whose
+def _watch_flags(members):
+    """One flag per member of a normal action: True for the FIRST member whose
     response operator runs the packed route (it folds the action's input
     grid into the packed-input monitor), False for the others, which
-    receive the same grid.  A term without the packed route ignores its
-    flag.  ``terms`` are response operators or objects holding one as
-    ``op`` (the joint fit's science terms)."""
+    receive the same grid.  A member without the packed route ignores its
+    flag.  ``members`` are response operators or objects holding one as
+    ``op`` (the joint fit's science members)."""
     flags, seen = [], False
-    for term in terms:
-        op = getattr(term, "op", term)
+    for member in members:
+        op = getattr(member, "op", member)
         route = getattr(op, "_packed_route", None)
         active = route is not None and route() is not None
         flags.append(active and not seen)
@@ -1388,7 +1414,7 @@ def real_structure_diagonal(operators, d):
     real-structure route; returned unchanged otherwise (a rank-1 or
     otherwise inactive operator).
 
-    For a real scene the diagonal is symmetric, but `gram_diag` evaluates it
+    For a real scene the diagonal is symmetric, but `normal_term_diag` evaluates it
     from the general complex basis and leaves an asymmetry of a few 1e-16.
     A packed conjugate-gradient solve keeps every vector exactly Hermitian
     (the packed adjoint returns exactly Hermitian grids, and every other
@@ -1411,23 +1437,23 @@ def real_structure_diagonal(operators, d):
 
 
 class _DeviceSplit:
-    """The exposure terms of one normal action spread over several CUDA
+    """The exposure members of one normal action spread over several CUDA
     devices (`NormalOperator.distribute`, `JointNormalOperator.distribute`).
 
-    The terms are dealt round-robin over ``devices``, whose first entry is
+    The members are dealt round-robin over ``devices``, whose first entry is
     the home device (the device selected when the operators were built,
     where every array a caller sees lives).  The home device keeps its
-    share of the ORIGINAL terms -- the smallest share when the terms do
+    share of the ORIGINAL members -- the smallest share when the members do
     not divide evenly, because it also carries the solver's own vector
     work -- and each other device receives copies of its share
-    (``term.replicate(device)``).  One action then
+    (``member.replicate(device)``).  One action then
 
       1. completes the caller's stream (the input grid must exist before
          another device reads it),
       2. copies the grid to each other device,
-      3. enqueues the terms, dealt term by term across the devices (the
+      3. enqueues the members, dealt member by member across the devices (the
          launches return at once, so the devices run side by side; the
-         home terms go through their private streams as in the
+         home members go through their private streams as in the
          single-device action),
       4. waits for each other device and adds its partial sum.
 
@@ -1436,14 +1462,14 @@ class _DeviceSplit:
     single-device action to the NUFFT accuracy (about 1e-12 relative),
     not bit for bit.
 
-    The launches are dealt term by term, not device by device, because
-    enqueueing one term keeps the host busy for a millisecond or two, and
+    The launches are dealt member by member, not device by device, because
+    enqueueing one member keeps the host busy for a millisecond or two, and
     a device served last would wait for all the others' launches first
     (45 ms).  One worker thread per device was tried and gained 4 % more
     (40.6 ms): not worth threads next to native plans.
     """
 
-    def __init__(self, xp, terms, devices):
+    def __init__(self, xp, members, devices):
         cuda = xp.cuda
         ids = [int(d) for d in devices]
         home = int(cuda.runtime.getDevice())
@@ -1460,38 +1486,38 @@ class _DeviceSplit:
         self.xp = xp
         self.devices = ids
         n = len(ids)
-        # term i goes to device (i + 1) mod n: the first devices after the
+        # member i goes to device (i + 1) mod n: the first devices after the
         # home one take the remainder, the home device the smallest share
-        self.home_terms = [t for i, t in enumerate(terms) if (i + 1) % n == 0]
-        self.groups = []                 # (cupy Device, terms copied there)
+        self.home_members = [m for i, m in enumerate(members) if (i + 1) % n == 0]
+        self.groups = []                 # (cupy Device, members copied there)
         for j, dev in enumerate(ids[1:], start=1):
-            share = [t for i, t in enumerate(terms) if (i + 1) % n == j]
+            share = [m for i, m in enumerate(members) if (i + 1) % n == j]
             if share:
                 self.groups.append((cuda.Device(dev),
-                                    [t.replicate(dev) for t in share]))
-        logger.info("normal action spread over CUDA devices %s: %d term(s) "
+                                    [m.replicate(dev) for m in share]))
+        logger.info("normal action spread over CUDA devices %s: %d member(s) "
                     "on the home device, %s on the others", ids,
-                    len(self.home_terms),
+                    len(self.home_members),
                     "+".join(str(len(g)) for _, g in self.groups) or "0")
         self._flags = None               # (home flags, per-device flags)
 
     def _watch(self):
         """The packed-input monitor flags (`_watch_flags`): one watching
-        term on the home device and one on each other device, whose copies
+        member on the home device and one on each other device, whose copies
         keep their own monitors."""
         if self._flags is None:
-            self._flags = (_watch_flags(self.home_terms),
-                           [_watch_flags(terms) for _, terms in self.groups])
+            self._flags = (_watch_flags(self.home_members),
+                           [_watch_flags(members) for _, members in self.groups])
         return self._flags
 
     def replica_operators(self):
         """(label, ResponseOperator) of every copy on another device, for
         the packed-route monitor (`check_packed`)."""
         out = []
-        for dev, terms in self.groups:
-            for i, term in enumerate(terms):
+        for dev, members in self.groups:
+            for i, member in enumerate(members):
                 out.append((f"replica[device {dev.id}][{i}]",
-                            getattr(term, "op", term)))
+                            getattr(member, "op", member)))
         return out
 
     def apply(self, coeff, many=False):
@@ -1505,29 +1531,29 @@ class _DeviceSplit:
             acc.append(None)
         pairs = []
         home_flags, group_flags = self._watch()
-        depth = max([len(self.home_terms)] + [len(terms) for _, terms in self.groups])
+        depth = max([len(self.home_members)] + [len(members) for _, members in self.groups])
         for i in range(depth):
-            for g, (dev, terms) in enumerate(self.groups):
-                if i < len(terms):
+            for g, (dev, members) in enumerate(self.groups):
+                if i < len(members):
                     with dev:
                         # a copy holds no private stream: its async form runs at once
-                        y, _ = (terms[i]._gram_apply_many_async(
+                        y, _ = (members[i]._normal_term_apply_many_async(
                                     local[g], watch=group_flags[g][i]) if many
-                                else terms[i]._gram_apply_async(
+                                else members[i]._normal_term_apply_async(
                                     local[g], watch=group_flags[g][i]))
                         acc[g] = y if acc[g] is None else acc[g] + y
-            if i < len(self.home_terms):
-                term = self.home_terms[i]
-                pairs.append(term._gram_apply_many_async(coeff, watch=home_flags[i])
+            if i < len(self.home_members):
+                member = self.home_members[i]
+                pairs.append(member._normal_term_apply_many_async(coeff, watch=home_flags[i])
                              if many
-                             else term._gram_apply_async(coeff, watch=home_flags[i]))
+                             else member._normal_term_apply_async(coeff, watch=home_flags[i]))
         caller = cuda.get_current_stream()
         for _, ev in pairs:
             if ev is not None:
                 caller.wait_event(ev)
         out = None
-        for term, _ in pairs:
-            out = term if out is None else out + term
+        for part, _ in pairs:
+            out = part if out is None else out + part
         for (dev, _), part in zip(self.groups, acc):
             with dev:
                 cuda.get_current_stream().synchronize()
@@ -1536,15 +1562,15 @@ class _DeviceSplit:
         return out
 
 
-def _device_split(xp, terms, devices):
-    """A `_DeviceSplit` of ``terms`` over ``devices``, or None when there
+def _device_split(xp, members, devices):
+    """A `_DeviceSplit` of ``members`` over ``devices``, or None when there
     is nothing to split (numpy backend, no list, or a single device)."""
     if xp is np or devices is None:
         return None
     devices = list(devices)
     if len(devices) < 2:
         return None
-    return _DeviceSplit(xp, list(terms), devices)
+    return _DeviceSplit(xp, list(members), devices)
 
 
 class NormalOperator:
@@ -1639,17 +1665,17 @@ class NormalOperator:
             return self._split.apply(coeff)
         if self.xp is np:
             # CPU: one worker thread per exposure (`cpu_action_threads`)
-            parts = _cpu_map(lambda op: op.gram_apply(coeff), self.operators)
+            parts = _cpu_map(lambda op: op.normal_term_apply(coeff), self.operators)
             out = parts[0]
             for part in parts[1:]:
                 out = out + part
             return out
-        pairs = [op._gram_apply_async(coeff, watch=w)
+        pairs = [op._normal_term_apply_async(coeff, watch=w)
                  for op, w in zip(self.operators, self._watch())]
         self._join(pairs)
         out = pairs[0][0]
-        for term, _ in pairs[1:]:
-            out = out + term
+        for part, _ in pairs[1:]:
+            out = out + part
         return out
 
     def _join(self, pairs):
@@ -1692,17 +1718,17 @@ class NormalOperator:
         if self._split is not None:
             return self._split.apply(coeffs, many=True)
         if self.xp is np:
-            parts = _cpu_map(lambda op: op.gram_apply_many(coeffs), self.operators)
+            parts = _cpu_map(lambda op: op.normal_term_apply_many(coeffs), self.operators)
             out = parts[0]
             for part in parts[1:]:
                 out = out + part
             return out
-        pairs = [op._gram_apply_many_async(coeffs, watch=w)
+        pairs = [op._normal_term_apply_many_async(coeffs, watch=w)
                  for op, w in zip(self.operators, self._watch())]
         self._join(pairs)
         out = pairs[0][0]
-        for term, _ in pairs[1:]:
-            out = out + term
+        for part, _ in pairs[1:]:
+            out = out + part
         return out
 
     def apply_ridged_many(self, coeffs, lam: float):
@@ -1732,17 +1758,17 @@ class NormalOperator:
           \rho_\alpha = A_{i\alpha}^*(\widetilde\Sigma^{-1})^{ij}R_j
         """
         xp = self.xp
-        terms = []
+        summands = []
         for op, im in zip(self.operators, images, strict=True):
             y = xp.asarray(np.asarray(im, float).ravel())
             if y.shape[0] != op.nsamp:
                 raise ValueError(
                     f"image has {y.shape[0]} pixels, exposure has {op.nsamp}"
                 )
-            terms.append(op.adjoint_weighted(y))
-        out = terms[0]
-        for term in terms[1:]:
-            out = out + term
+            summands.append(op.adjoint_weighted(y))
+        out = summands[0]
+        for part in summands[1:]:
+            out = out + part
         return out
 
     def diag(self):
@@ -1754,14 +1780,14 @@ class NormalOperator:
           returns      the diagonal of H_{\alpha\beta} (Eq. 28 (eq:gls-normal-equation)),
                        from which the Jacobi preconditioner diag(H_\lambda) of
                        Sec. 5.3 (sec:matfree) is formed
-        Beyond the paper: the package's relative-ridge convention reads \lambda as
-          ``ridge`` times the mean of this diagonal over the band
-          (`undula.reference.absolute_ridge`); the paper's \lambda of
-          Eq. 30 (eq:static-ridged-normal-matrix) is an absolute scalar.
+        Beyond Secs. 2-6, whose \lambda (Eq. 30 (eq:static-ridged-normal-matrix)) is an
+          absolute scalar: the relative-ridge convention, \lambda = ``ridge`` times the
+          mean of this diagonal over the band (`undula.reference.absolute_ridge`); the
+          demonstration sections quote \lambda in this convention.
         """
-        d = self.operators[0].gram_diag()
+        d = self.operators[0].normal_term_diag()
         for op in self.operators[1:]:
-            d = d + op.gram_diag()
+            d = d + op.normal_term_diag()
         # exactly symmetric under k -> -k when every exposure is packed
         return real_structure_diagonal(self.operators, d)
 

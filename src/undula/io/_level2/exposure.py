@@ -327,11 +327,12 @@ def noise_split(exp: Level2Exposure, mask, policy="components", region=None, sig
                    var_phys: the diagonal of \Sigma or \Xi
                    Eq. 43 (eq:physical-noise-covariances);
                    ok: the valid pixels of the fit   Sec. 2 (sec:model)
-    Beyond the paper: the recipe that builds both diagonals from the level-2
+    Beyond Secs. 2-6: the recipe that builds both diagonals from the level-2
       variance planes (``policy`` "components" or "err-floor", ``region``,
-      ``sigma_clip``; the paper takes both covariances as known), and the
-      positivity floor, which enforces \Sigma' \succeq 0 (\Xi' likewise) of
-      Eq. 60 (eq:practical-input-covariance-components) pixel by pixel.
+      ``sigma_clip``; Secs. 2-6 take both covariances as known; applied in the
+      paper's JWST demonstration, Sec. 8.1 (sec:jwst-reduction)), and the
+      pixel-wise floor that enforces \Sigma' \succeq 0 (\Xi' likewise) of
+      Eq. 60 (eq:practical-input-covariance-components).
     """
     if policy not in NOISE_POLICIES:
         raise ValueError(f"noise policy {policy!r} is not one of {NOISE_POLICIES}")
@@ -349,7 +350,7 @@ def noise_split(exp: Level2Exposure, mask, policy="components", region=None, sig
             _, flat, _ = sigma_clipped_stats(
                 exp.var_flat[good & np.isfinite(exp.var_flat)], sigma=sigma_clip, maxiters=5
             )
-        vw = np.where(good, exp.var_rnoise, np.nan) + float(sky) + float(flat)
+        var_si_raw = np.where(good, exp.var_rnoise, np.nan) + float(sky) + float(flat)
         logger.info(
             "noise split (components): sky Poisson %.3e, flat %.3e, median read %.3e",
             sky,
@@ -363,9 +364,9 @@ def noise_split(exp: Level2Exposure, mask, policy="components", region=None, sig
                 "falls back to the clipped median of ERR^2 (constant)"
             )
         _, med, _ = sigma_clipped_stats(exp.err[sel] ** 2, sigma=sigma_clip, maxiters=5)
-        vw = np.where(valid, float(med), np.nan)
-    ok = np.isfinite(vw) & (vw > 0) & valid
-    var_si = np.where(ok, vw, 1.0)
+        var_si_raw = np.where(valid, float(med), np.nan)
+    ok = np.isfinite(var_si_raw) & (var_si_raw > 0) & valid
+    var_si = np.where(ok, var_si_raw, 1.0)
     # Enforce Sigma' = Sigma - Sigma~ >= 0 pixel by pixel (Eq.
     # "practical-input-covariance-components").
     raw = var_phys

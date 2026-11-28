@@ -7,8 +7,8 @@ C_J, Eq. "joint-background-covariance") through nested ridged solves
 and is the CERTIFICATION baseline (``undula.photometry``,
 ``undula.exact_whitening``).  This module provides the production tier of
 Sec. 5.5: within overlapping windows the covariance is treated as
-stationary, with a window kernel varrho_n sampled deterministically
-from exact covariance columns C e_l (`probe_local_covariance`; no Monte
+stationary, with a window kernel varrho_n sampled DETERMINISTICALLY
+from exact covariance columns C e_l (`sample_window_kernels`; no Monte
 Carlo enters any frozen operator). Ensemble estimates serve only to validate
 the operator. The covariance component is chosen upstream and the kernel
 is never measured from the data, so the scene cannot contaminate it.
@@ -21,7 +21,7 @@ kernels come from C_J.  The docstrings below drop it.
 
 Products:
 
-* `WhiteningTransform` / `whitened_image` -- the adopted whitening
+* `WhiteningTransform` / `delivered_difference` -- the adopted whitening
   transformation V-bullet of Eq. "adopted-whitening-action" (actions
   W3 / W4 of Table 1): the window transforms U_n of Eq.
   "ideal-local-whitener-action", blended by Eq.
@@ -46,20 +46,19 @@ Products:
 Detection imagery lives in ``undula.detection``; it has a distinct score
 contract and reuses the adopted science-side transform.
 
-One-map consistency is the contract of the
-module: each product applies ONE frozen operator to its data, template
-and normalisation alike.  The paper's photometric weight is
-``undula.photometry.support_weight`` (Sec. 5.6); the superseded
-stationary-kernel routes were removed.
+One-map consistency is the contract of the module: each product applies
+ONE frozen operator to its data, template and normalisation alike.  The
+paper's photometric weight is ``undula.photometry.support_weight``
+(Sec. 5.6); the superseded stationary-kernel routes were removed.
 
 Geometry (Sec. 5.5, Eqs. "retained-lags" and "window-parameters";
 `WindowTiling`).  xi_c is the finite correlation range of C:
-`probe_local_covariance` reads it off the exact columns
-C e_l it computes -- first the column at the valid pixel nearest the
-frame centre, then every probe column of every window -- each column
-giving the smallest Chebyshev lag r = max(|xi_x|, |xi_y|) >= 1 beyond
-which the column keeps at most ``xi_c_leakage`` (`XI_C_LEAKAGE` = 1e-2)
-of its absolute mass on valid pixels.  The largest
+`sample_window_kernels` reads it off the exact columns C e_l it
+computes -- first the column at the valid pixel nearest the frame
+centre, then every probe column of every window -- each column giving
+the smallest Chebyshev lag r = max(|xi_x|, |xi_y|) >= 1 beyond which
+the column keeps at most ``xi_c_leakage`` (`XI_C_LEAKAGE` = 1e-2) of
+its absolute mass on valid pixels (the leakage rule).  The largest
 range over the columns wins, so columns at frame edges and next to
 masks count; when it exceeds the range the tiling was built with, the
 tiling is rebuilt and the windows re-probed (at most `MAX_REPROBES`
@@ -85,16 +84,17 @@ set of its pixels of depth t_n(l) >= xi_c (the local-stationary note's
 depth, Eq. wdepth, and its "interior guide"): the positions whose whole
 lag square stays inside the window.
 
-Range record.  Per window `LocalCovariance` records the share
+Range record.  Per window `WindowKernels` records the share
 of its probe columns' absolute mass that lies beyond xi_c -- the
 covariance Eq. "lag-truncation" drops -- the range its columns read and
-the probing rounds (`LocalCovariance.range_record`); one crude warning names the
+the probing rounds (`WindowKernels.range_record`); one crude warning names the
 windows whose share exceeds `BEYOND_RANGE_SHARE_MAX` = 0.10.  The quality
 control of the truncation is the Sec. 6.2 check (`whitening_check`).
 
-Construction (production, `probe_local_covariance`).  Per
-window the sampled kernel varrho_n^diamond of Eq. "sampled-kernel" is
-read off exact covariance columns C e_l (actions W1 / W2 of Table 1) at
+Construction (PRODUCTION, `sample_window_kernels`).  Per window the
+sampled kernel varrho_n^diamond of Eq. "sampled-kernel" is
+read off exact covariance columns C e_l (actions W1 / W2 of Table 1;
+with ``batch_probes=False``; the default grouped route is below) at
 the probe pixels -- by default ONE probe, the valid pixel nearest the
 centre of the interior box -- averaging at each lag xi only the pairs
 (l, l + xi) with both pixels valid and inside W_n (the eligible pairs
@@ -105,20 +105,24 @@ sampled pair at xi OR at -xi: the pair sampled at -xi from probe l is
 the pair (l - xi, l) of lag xi, an element of Q_n(xi) read from the
 other column by the symmetry of C, so the symmetrisation of Eq.
 "sampled-kernel" gives the lag that value (counted in
-``LocalCovariance.mirror_lags``).  While a lag that has an
+``WindowKernels.mirror_lags``).  While a lag that has an
 eligible pair in W_n is not covered, probes are added: each is the
 valid pixel of W_n (interior box or rim) that covers the most uncovered
 lags, ties going to the fixed candidate order (box centre, box lattice,
 then the rim by decreasing depth); at most ``MAX_ADDED_PROBES`` = 8 are
 added per window.  A lag is MISSING only when Q_n(xi) is empty -- then
 Q_n(-xi) is empty too, so a missing lag never has a mirror -- or when
-the cap left it uncovered (recorded in ``LocalCovariance.capped_lags`` and
+the cap left it uncovered (recorded in ``WindowKernels.capped_lags`` and
 warned about); the fill step of the completion map K_n of Eq.
 "corrected-kernel" takes it from the nearest window whose kernel has it
-(counted in ``LocalCovariance.supplied_lags``); a window with no valid pixel
-takes the whole kernel of the nearest probed window.  One covariance
-action per pixel whose column is used (each column is computed once per
-call), no draw anywhere.
+(counted in ``WindowKernels.supplied_lags``); a window with no valid pixel
+takes the whole kernel of the nearest probed window.  With
+``batch_probes=False``, one covariance action per pixel whose column is
+used (each column is computed once per call).  By default
+(``batch_probes=True``) the windows' first probes share grouped
+multi-impulse actions and each column is read inside a cell around its
+impulse, exact only under Eq. "lag-truncation"; an inferred range first
+takes a pilot round of eight columns.  No draw anywhere.
 
 Positivity.  The padded spectrum Lambda_n of Eq.
 "ideal-local-whitener-action" is real (even kernel) but not necessarily
@@ -128,7 +132,7 @@ positive.  The recipe is the local-stationary note's Eq. recipe-floor:
 d_n = max{0, tau_n - min_k Lambda^raw_n[k]} with tau_n = 1e-4 max_k
 Lambda^raw_n[k]; the margin tau_n is a numerical safeguard for the
 reciprocal square root, applied also to a spectrum that is positive but
-below the margin.  `LocalCovariance` records the raw minimum,
+below the margin.  `WindowKernels` records the raw minimum,
 tau_n and d_n of every window.
 
 Blend.  The window outputs are combined with the profile of Eq.
@@ -160,15 +164,15 @@ def _covariance_batch():
 
 logger = logging.getLogger("undula.whitening")
 
-__all__ = ["WindowTiling", "window_tiling", "LocalCovariance", "kernel_spectrum",
-           "WhiteningTransform", "IdentityTransform", "probe_local_covariance",
-           "whitened_image", "whitening_residual", "whitening_check", "background_whitening_check",
-           "RangeConvergenceError", "WINDOW_MIN", "MIN_WINDOW_PER_RANGE",
-           "XI_C_FRACTION", "BEYOND_RANGE_SHARE_MAX", "MAX_REPROBES",
-           "MAX_ADDED_PROBES", "SCIENCE_SIDE_TRANSFORMATIONS"]
+__all__ = ["WindowTiling", "window_tiling", "WindowKernels", "kernel_spectrum",
+           "WhiteningTransform", "IdentityTransform", "sample_window_kernels",
+           "delivered_difference", "whitening_residual", "whitening_check",
+           "background_whitening_check", "RangeConvergenceError", "WINDOW_MIN",
+           "MIN_WINDOW_PER_RANGE", "XI_C_FRACTION", "BEYOND_RANGE_SHARE_MAX",
+           "MAX_REPROBES", "MAX_ADDED_PROBES", "SCIENCE_SIDE_TRANSFORMATIONS"]
 
-#: smallest nominal window side w chosen by `probe_local_covariance`:
-#: a package choice for locality, not a paper number; the side is
+#: smallest nominal window side w chosen by `sample_window_kernels`: a
+#: package choice for locality, not a paper number; the side is
 #: min(max(WINDOW_MIN, MIN_WINDOW_PER_RANGE x xi_c), frame side)
 WINDOW_MIN = 64
 #: lower limit of the window side in units of the correlation range:
@@ -221,9 +225,11 @@ class RangeConvergenceError(ValueError):
 
     def __init__(self, diagnostics):
         self.diagnostics = diagnostics
+        non_pilot = [r for r in diagnostics["probe_rounds"] if not r.get("pilot")]
+        n_reprobes = max(0, len(non_pilot) - 1)
         super().__init__(
             "automatic correlation range did not settle after "
-            f"{len(diagnostics['probe_rounds']) - 1} re-probe(s): "
+            f"{n_reprobes} re-probe(s): "
             f"column {diagnostics['probe_location']} measured xi_c="
             f"{diagnostics['range_read']} while kernels use xi_c={diagnostics['xi_c']}; "
             f"max_reprobes={diagnostics['max_reprobes']}, frame="
@@ -312,7 +318,7 @@ class WindowTiling:
       plateau     \mathsf b=(2\mathsf s-\mathsf w)_+          Eq. 140 (eq:local-blend-profile)
     Formula, Eq. 134:  \mathsf w\ge2\xi_{\rm c}+1, \quad \mathsf s\le\mathsf w-2\xi_{\rm c}
     Beyond the paper: the interior box (`box`, `depth`: the positions of depth >= xi_c, the
-      local-stationary note's depth) and `probe_candidates`, the devices `probe_local_covariance`
+      local-stationary note's depth) and `probe_candidates`, the devices `sample_window_kernels`
       uses to choose the probe pixels S_n of Eq. 143 (eq:sampled-kernel).
     """
 
@@ -322,7 +328,7 @@ class WindowTiling:
                 "WindowTiling(shape, window, xi_c): the correlation range "
                 "xi_c of C is required (paper Sec. 5.5: it "
                 "is a property of C, not a fraction of the window); "
-                "probe_local_covariance infers it from a covariance column")
+                "sample_window_kernels infers it from a covariance column")
         ny, nx = int(shape[0]), int(shape[1])
         window, xi_c = int(window), int(xi_c)
         if xi_c < 1:
@@ -393,8 +399,8 @@ class WindowTiling:
           pixels S_n of Eq. 143 (eq:sampled-kernel); the paper does not define it.
         """
         (r0, c0), (h, w) = self.origins[i], self.sizes[i]
-        m = self.xi_c
-        return r0 + m, r0 + h - 1 - m, c0 + m, c0 + w - 1 - m
+        xi_c = self.xi_c
+        return r0 + xi_c, r0 + h - 1 - xi_c, c0 + xi_c, c0 + w - 1 - xi_c
 
     def depth(self, i):
         """(h_i, w_i) array of the depth t_n(l) of every position of
@@ -404,7 +410,7 @@ class WindowTiling:
         Paper
         -----
         Beyond the paper: the depth is the local-stationary note's (Eq. wdepth there), used
-          to order the rim probes of `probe_local_covariance`; the paper does not define it.
+          to order the rim probes of `sample_window_kernels`; the paper does not define it.
         """
         h, w = self.sizes[i]
         dr, dc = np.arange(h), np.arange(w)
@@ -437,7 +443,7 @@ class WindowTiling:
 
         Paper
         -----
-        Beyond the paper: the order in which `probe_local_covariance` takes the probe pixels S_n of
+        Beyond the paper: the order in which `sample_window_kernels` takes the probe pixels S_n of
           Eq. 143 (eq:sampled-kernel); the paper asks only for "a prescribed nonempty subset
           of Q_n(xi), wherever pairs exist".
         """
@@ -528,20 +534,20 @@ def kernel_spectrum(kernel, size, beta=1e-4):
       to make the padded spectrum strictly positive".  The margin tau_n is a numerical
       safeguard for the reciprocal square root, applied also to a spectrum that is positive
       but below it.
-    Beyond the paper: a grid other than p (any size >= 2 xi_c + 1; the detection map's
-      2 w buffer).
+    Beyond the paper: a grid other than p (any size >= 2 xi_c + 1).
     """
     k = np.asarray(kernel, float)
     if k.ndim != 2 or k.shape[0] != k.shape[1] or k.shape[0] % 2 == 0:
         raise ValueError(f"kernel has shape {k.shape}; expected an odd "
                          "square (2 xi_c + 1) x (2 xi_c + 1) lag kernel")
-    r = (k.shape[0] - 1) // 2
+    xi_c = (k.shape[0] - 1) // 2
     size = int(size)
-    if size < 2 * r + 1:
+    lag_side = 2 * xi_c + 1
+    if size < lag_side:
         raise ValueError(f"padded grid of side {size} cannot hold a "
-                         f"{2 * r + 1}-wide kernel without wrapping")
+                         f"{lag_side}-wide kernel without wrapping")
     grid = np.zeros((size, size))
-    idx = np.arange(-r, r + 1) % size
+    idx = np.arange(-xi_c, xi_c + 1) % size
     grid[np.ix_(idx, idx)] = k
     raw = np.real(np.fft.fft2(grid))
     raw_min, raw_max = float(raw.min()), float(raw.max())
@@ -551,8 +557,8 @@ def kernel_spectrum(kernel, size, beta=1e-4):
                          increase=d)
 
 
-class LocalCovariance:
-    r"""Local autocovariance model of one difference product on the
+class WindowKernels:
+    r"""Sampled window kernels of one difference product on the
     window tiling of the paper's Sec. 5.5: the kernels varrho_n of Eq.
     "local-frozen-kernel", as sampled by Eq. "sampled-kernel".
 
@@ -564,7 +570,7 @@ class LocalCovariance:
     window, xi_c, stride, origins, sizes, shape : read through from the
                 tiling; ``m`` and ``r_max`` are former names of xi_c.
     xi_c_source : 'inferred' (read off the covariance columns by
-                `probe_local_covariance`) or 'given'.
+                `sample_window_kernels`) or 'given'.
     xi_c_fraction : the ``xi_c_fraction`` of the probing call, which bounds
                 the probe-solve tolerance and sets the grouped-probe warning,
                 not the range (the range is read by the leakage rule,
@@ -643,7 +649,7 @@ class LocalCovariance:
     missing lags filled (the first step of K_n), `corrected_kernels` =
     varrho_n-hat of Eq. "corrected-kernel", `spectrum` = Lambda_n of Eq.
     "ideal-local-whitener-action", and the probe pixels of
-    `probe_local_covariance` realize the sets S_n(xi) of Eq. "sampled-kernel".
+    `sample_window_kernels` realize the sets S_n(xi) of Eq. "sampled-kernel".
 
     Paper
     -----
@@ -671,9 +677,9 @@ class LocalCovariance:
     Beyond the paper: the correlation-range record (xi_c_source, xi_c_fraction, xi_c_probe,
       column_range, beyond_range_share, beyond_range_share_max, beyond_range, probe_rounds,
       range_settled, probe_tol), the counts mirror_lags and capped_lags
-      (capped lags are the departure `probe_local_covariance` states), the
-      'physical' component (read only by the detection map) and the 'ensemble' source
-      (validation only).
+      (capped lags are the departure `sample_window_kernels` states), the
+      'physical' component (a diagnostic kernel set that no package route reads) and the
+      'ensemble' source (validation only).
     """
 
     #: beta of the zero-lag correction: the threshold tau_n is this
@@ -687,7 +693,8 @@ class LocalCovariance:
                         "mirror_lags", "capped_lags", "beyond_range_share_max",
                         "probe_tol", "xi_c_probe", "range_settled",
                         "probe_rounds", "valid_pixels", "total_valid_pixels",
-                        "batch_probes", "batch_check", "crosstalk_bound")
+                        "batch_probes", "batch_check", "crosstalk_bound",
+                        "transient_exclusion")
 
     def __init__(self, component, tiling, kernels, source="ensemble",
                  space="native", probes=None, counts=None,
@@ -697,9 +704,10 @@ class LocalCovariance:
                  capped_lags=None, mirror_lags=None, column_range=None,
                  probe_rounds=None, range_settled=True, probe_tol=None,
                  batch_probes=None, batch_check=None, crosstalk_bound=None,
-                 valid_pixels=None, total_valid_pixels=None):
+                 valid_pixels=None, total_valid_pixels=None,
+                 transient_exclusion=None):
         if not isinstance(tiling, WindowTiling):
-            raise TypeError("LocalCovariance(component, tiling, kernels, ...): "
+            raise TypeError("WindowKernels(component, tiling, kernels, ...): "
                             "the second argument is a WindowTiling (from "
                             "window_tiling(shape, window, xi_c)); the "
                             "window side and lag cutoff are read from it")
@@ -746,6 +754,8 @@ class LocalCovariance:
                             else float(batch_check))
         self.crosstalk_bound = (None if crosstalk_bound is None
                                 else float(crosstalk_bound))
+        self.transient_exclusion = (None if transient_exclusion is None
+                                    else dict(transient_exclusion))
         self.pad = tiling.pad                      # p = w + xi_c
         self.raw_spectrum_min = np.empty(n)
         self.threshold = np.empty(n)
@@ -792,7 +802,7 @@ class LocalCovariance:
 
     @property
     def reprobes(self) -> int:
-        """How many times `probe_local_covariance` re-probed the windows at a larger
+        """How many times `sample_window_kernels` re-probed the windows at a larger
         range: the probing rounds minus one (a pilot round of the batched
         probing is not a layout round)."""
         layout = [r for r in self.probe_rounds if not r.get("pilot")]
@@ -847,12 +857,14 @@ class LocalCovariance:
             beyond_range_share_scope=('grouped-cell mass where probes are grouped; '
                                       'not complete full-column tail mass' if self.batch_probes
                                       else 'full-column mass at sampled probes'),
-            crosstalk_bound=self.crosstalk_bound)
+            crosstalk_bound=self.crosstalk_bound,
+            transient_exclusion=(None if self.transient_exclusion is None
+                                 else dict(self.transient_exclusion)))
 
     def range_arrays(self) -> dict:
         """The range data as numpy arrays for an ``np.savez`` kernel file
         (keys `RANGE_ARRAY_KEYS`, none of them a key the kernel file writes
-        already); `range_kwargs` turns them back into `LocalCovariance` keywords.
+        already); `range_kwargs` turns them back into `WindowKernels` keywords.
         Loadable with ``allow_pickle=False`` (the rounds as a JSON string)."""
         probe = self.xi_c_probe
         return dict(
@@ -875,11 +887,14 @@ class LocalCovariance:
             batch_check=np.float64(np.nan if self.batch_check is None
                                    else self.batch_check),
             crosstalk_bound=np.float64(np.nan if self.crosstalk_bound is None
-                                       else self.crosstalk_bound))
+                                       else self.crosstalk_bound),
+            transient_exclusion=np.str_(
+                "" if self.transient_exclusion is None
+                else json.dumps(self.transient_exclusion)))
 
     @staticmethod
     def range_kwargs(arrays) -> dict:
-        """`LocalCovariance` keywords from the output of `range_arrays` (a dict or
+        """`WindowKernels` keywords from the output of `range_arrays` (a dict or
         a loaded ``npz``); keys absent from an older file are left out."""
         keys = set(getattr(arrays, "files", None) or arrays)
         out = {}
@@ -905,6 +920,9 @@ class LocalCovariance:
             out["range_settled"] = bool(np.asarray(arrays["range_settled"]))
         if "probe_rounds" in keys:
             out["probe_rounds"] = json.loads(str(np.asarray(arrays["probe_rounds"])))
+        if "transient_exclusion" in keys:
+            raw = str(np.asarray(arrays["transient_exclusion"]))
+            out["transient_exclusion"] = json.loads(raw) if raw else None
         return out
 
     @property
@@ -923,8 +941,8 @@ class LocalCovariance:
           `WindowKernels.threshold` and `WindowKernels.zero_lag_increase`).
         """
         out = self.kernels.copy()
-        m = self.xi_c
-        out[:, m, m] += self.zero_lag_increase
+        xi_c = self.xi_c
+        out[:, xi_c, xi_c] += self.zero_lag_increase
         return out
 
     def correction_summary(self):
@@ -1005,17 +1023,17 @@ def _shifted(win, dy, dx):
     return out
 
 
-def _eligible_lags(win, r):
-    """(2 r + 1)^2 boolean: lag xi has an eligible pair in the window,
+def _eligible_lags(win, xi_c):
+    """(2 xi_c + 1)^2 boolean: lag xi has an eligible pair in the window,
     i.e. Q_n(xi) of Eq. "local-frozen-kernel" is nonempty (both pixels
     valid and inside W_n); ``win`` is the window's validity array."""
-    L = 2 * r + 1
+    lag_side = 2 * xi_c + 1
     if win.all():
-        return np.ones((L, L), bool)
-    out = np.zeros((L, L), bool)
-    for dy in range(-r, r + 1):
-        for dx in range(-r, r + 1):
-            out[dy + r, dx + r] = bool((win & _shifted(win, dy, dx)).any())
+        return np.ones((lag_side, lag_side), bool)
+    out = np.zeros((lag_side, lag_side), bool)
+    for dy in range(-xi_c, xi_c + 1):
+        for dx in range(-xi_c, xi_c + 1):
+            out[dy + xi_c, dx + xi_c] = bool((win & _shifted(win, dy, dx)).any())
     return out
 
 
@@ -1039,28 +1057,29 @@ def _window_candidates(tiling, i, valid_img):
     return out
 
 
-def _lag_patch(col, valid_img, py, px, r, rs, cs):
+def _lag_patch(col, valid_img, py, px, xi_c, rs, cs):
     """The lag square of the column at probe (py, px): values and the
     mask of partners that are valid AND inside the window (rs, cs)."""
-    L = 2 * r + 1
-    y0, y1 = max(py - r, rs.start), min(py + r + 1, rs.stop)
-    x0, x1 = max(px - r, cs.start), min(px + r + 1, cs.stop)
-    if (y0, y1, x0, x1) == (py - r, py + r + 1, px - r, px + r + 1):
-        return (col[py - r:py + r + 1, px - r:px + r + 1],
-                valid_img[py - r:py + r + 1, px - r:px + r + 1])
-    patch = np.zeros((L, L))
-    inside = np.zeros((L, L), bool)
-    sl = (slice(y0 - py + r, y1 - py + r), slice(x0 - px + r, x1 - px + r))
+    lag_side = 2 * xi_c + 1
+    y0, y1 = max(py - xi_c, rs.start), min(py + xi_c + 1, rs.stop)
+    x0, x1 = max(px - xi_c, cs.start), min(px + xi_c + 1, cs.stop)
+    if (y0, y1, x0, x1) == (py - xi_c, py + xi_c + 1, px - xi_c, px + xi_c + 1):
+        return (col[py - xi_c:py + xi_c + 1, px - xi_c:px + xi_c + 1],
+                valid_img[py - xi_c:py + xi_c + 1, px - xi_c:px + xi_c + 1])
+    patch = np.zeros((lag_side, lag_side))
+    inside = np.zeros((lag_side, lag_side), bool)
+    sl = (slice(y0 - py + xi_c, y1 - py + xi_c),
+          slice(x0 - px + xi_c, x1 - px + xi_c))
     patch[sl] = col[y0:y1, x0:x1]
     inside[sl] = valid_img[y0:y1, x0:x1]
     return patch, inside
 
 
-def _coverage_gain(win, need, r):
+def _coverage_gain(win, need, xi_c):
     """Per window position, the number of uncovered lag pairs {xi, -xi}
     (``need``, symmetric) that a probe there would sample."""
     gain = np.zeros(win.shape, int)
-    for dy, dx in np.argwhere(need) - r:
+    for dy, dx in np.argwhere(need) - xi_c:
         if dy < 0 or (dy == 0 and dx < 0):
             continue                                   # one lag per pair
         gain += _shifted(win, dy, dx) | _shifted(win, -dy, -dx)
@@ -1100,7 +1119,7 @@ def _correlation_range(col, valid_img, py, px, leakage, lag=None,
 
 
 def _window_layout(shape, xi_c, window=None, window_min=None):
-    """(w, s) of `probe_local_covariance` for a frame ``shape`` holding at least
+    """(w, s) of `sample_window_kernels` for a frame ``shape`` holding at least
     2 xi_c + 1 pixels per axis: a given ``window`` as is, else
     w = min(max(window_min, MIN_WINDOW_PER_RANGE x xi_c), max(ny, nx))
     (a side of at least 4 xi_c keeps the stride at least w / 2, where the
@@ -1119,7 +1138,7 @@ def _window_layout(shape, xi_c, window=None, window_min=None):
 
 
 class _Columns:
-    """The exact covariance columns C e_l of one `probe_local_covariance` call:
+    """The exact covariance columns C e_l of one `sample_window_kernels` call:
     one covariance action per pixel, kept for the call (one frame-sized
     vector each) so that a re-probe and a pixel probed by two windows
     reuse it; each column's correlation range (`_correlation_range`) is
@@ -1325,12 +1344,106 @@ class _Columns:
                 float(a[far].sum()) / tot if tot > 0 else 0.0)
 
 
+def _transient_probe_exclusion(diff, valid_img, requested_radius):
+    """Build the joint-member transient probe-exclusion mask.
+
+    In the joint construction, the weighting operator M(b) profiles out the
+    adopted transient template triplet at x_adopted, so covariance columns of
+    C_J at pixels under the transient template retain nearly unreduced
+    single-reference variance rather than the stationary background covariance.
+    Skipping probe candidates within Euclidean distance r_excl (shared-plane
+    coordinate units, matching `photometry.support_weight`) of x_adopted keeps
+    window kernels representative of the background.
+
+    Returns (probe_valid_img, near_mask, info_dict).
+    """
+    if requested_radius is not None:
+        if isinstance(requested_radius, (bool, np.bool_)):
+            raise ValueError(
+                "transient_exclusion_radius must be finite and >= 0, or None"
+            )
+        excl_given = float(requested_radius)
+        if not np.isfinite(excl_given) or excl_given < 0.0:
+            raise ValueError(
+                f"transient_exclusion_radius={requested_radius} must be finite and >= 0"
+            )
+    else:
+        excl_given = None
+    member = getattr(diff, "weighted_science_exposure", None)
+    if member is None:
+        return valid_img, np.zeros_like(valid_img), dict(
+            active=False, reason="not-joint-member", requested_radius=excl_given
+        )
+    if getattr(member, "scene_only", False):
+        return valid_img, np.zeros_like(valid_img), dict(
+            active=False, reason="scene-only-member", requested_radius=excl_given
+        )
+    x_adopted = np.asarray(member.x_adopted, float).ravel()
+    if excl_given == 0.0:
+        return valid_img, np.zeros_like(valid_img), dict(
+            active=False, source="given", radius=0.0, requested_radius=0.0,
+            x_adopted=x_adopted.tolist(), excluded_valid_pixels=0,
+        )
+    positions = np.asarray(diff.science_operator.geometry.positions, float)
+    dist = np.linalg.norm(positions - x_adopted[None, :], axis=1).reshape(valid_img.shape)
+    if excl_given is None:
+        t_host = np.asarray(_to_host(member.t)).real.astype(float).ravel()
+        amp = np.where(valid_img.ravel(), np.abs(t_host), 0.0)
+        peak = float(amp.max()) if amp.size else 0.0
+        if peak <= 0.0:
+            return valid_img, np.zeros_like(valid_img), dict(
+                active=False, reason="zero-template-peak",
+                x_adopted=x_adopted.tolist(), requested_radius=None,
+            )
+        foot = float(dist.ravel()[amp > 1e-3 * peak].max())
+        r_excl = max(4.0, 1.5 * foot)
+        radius_source = "psf_footprint"
+    else:
+        foot = None
+        r_excl = float(excl_given)
+        radius_source = "given"
+    near = dist <= r_excl
+    probe_valid = valid_img & ~near
+    return probe_valid, near, dict(
+        active=True,
+        source=radius_source,
+        radius=float(r_excl),
+        requested_radius=excl_given,
+        footprint_radius=foot,
+        x_adopted=x_adopted.tolist(),
+        excluded_valid_pixels=int((valid_img & near).sum()),
+    )
+
+
+def _window_probe_candidates(tiling, i, valid_img, near_img, n_probe):
+    """Ordered candidate probes for window i, avoiding ``near_img`` when possible.
+
+    Returns (candidates, rim_fallback, unexcluded_fallback, avoided_initial).
+    """
+    rs, cs = tiling.slices(i)
+    win = valid_img[rs, cs]
+    if not near_img[rs, cs].any():
+        cands = (tiling.probe_candidates(i, n_probe) if win.all()
+                 else _window_candidates(tiling, i, valid_img))
+        return cands, False, False, 0
+    all_cands = _window_candidates(tiling, i, valid_img)
+    clean_cands = [c for c in all_cands if not near_img[c]]
+    avoided = sum(1 for c in all_cands[:n_probe] if near_img[c])
+    if not clean_cands:
+        return all_cands, False, True, 0
+    r_lo, r_hi, c_lo, c_hi = tiling.box(i)
+    n_box_valid = int(valid_img[r_lo:r_hi + 1, c_lo:c_hi + 1].sum())
+    n_box_clean = int((valid_img & ~near_img)[r_lo:r_hi + 1, c_lo:c_hi + 1].sum())
+    rim_fallback = (n_box_valid > 0) and (n_box_clean < min(n_probe, n_box_valid))
+    return clean_cands, rim_fallback, False, avoided
+
+
 def _probe_spacing(xi_c, ratio=PROBE_SPACING_RATIO):
     return max(int(float(ratio) * xi_c), 2 * int(xi_c) + 2)
 
 
 def _probe_windows(tiling, columns, valid_img, n_probe, max_added,
-                   batch=False, spacing_ratio=PROBE_SPACING_RATIO):
+                   batch=False, spacing_ratio=PROBE_SPACING_RATIO, near=None):
     """One probing pass over the windows of ``tiling``: per window the
     probe pixels, the lag squares of their columns summed over the
     eligible partners with the pair counts, the lags the probe cap left
@@ -1340,31 +1453,45 @@ def _probe_windows(tiling, columns, valid_img, n_probe, max_added,
     first probe pixels are evaluated by grouped multi-impulse actions
     (`_Columns.request`, spacing set by the retained correlation range)
     before the per-window loop; the coverage-gain probes stay single."""
-    r = tiling.xi_c
-    L = 2 * r + 1
+    xi_c = tiling.xi_c
+    lag_side = 2 * xi_c + 1
     n_win = len(tiling)
-    sums = np.zeros((n_win, L, L))
+    near_img = np.zeros_like(valid_img) if near is None else near
+    sums = np.zeros((n_win, lag_side, lag_side))
     counts = np.zeros_like(sums)
     capped = np.zeros(n_win, int)
     peak = np.full(n_win, np.nan)
     share = np.full(n_win, np.nan)
     col_range = np.full(n_win, -1, int)
     probes_all = []
+    rim_fallback_windows = []
+    unexcluded_fallback_windows = []
+    avoided_near_adopted = 0
+    per_window_cands = []
+    for i in range(n_win):
+        if not valid_img[tiling.slices(i)].any():
+            per_window_cands.append([])
+            continue
+        cands, rim_fb, unexcl_fb, avoided = _window_probe_candidates(
+            tiling, i, valid_img, near_img, n_probe
+        )
+        per_window_cands.append(cands)
+        avoided_near_adopted += avoided
+        if rim_fb:
+            rim_fallback_windows.append(int(i))
+        if unexcl_fb:
+            unexcluded_fallback_windows.append(int(i))
     if batch:
         # the first probes of every window in one grouped request (spacing
-        # above 2.5 r, so each cell holds its retained lag square and a
+        # above 2.5 xi_c, so each cell holds its retained lag square and a
         # guard); increasing an inferred range also replaces smaller
         # cached grouped cells and rechecks the centre on the new lags.
         columns.batch_check = None
         first = []
-        for i in range(n_win):
-            win = valid_img[tiling.slices(i)]
-            if not win.any():
-                continue
-            cands = (tiling.probe_candidates(i, n_probe) if win.all()
-                     else _window_candidates(tiling, i, valid_img))
-            first.extend(cands[:n_probe])
-        columns.request(first, spacing=_probe_spacing(r, spacing_ratio), check_lag=r)
+        for cands in per_window_cands:
+            if cands:
+                first.extend(cands[:n_probe])
+        columns.request(first, spacing=_probe_spacing(xi_c, spacing_ratio), check_lag=xi_c)
     for i in range(n_win):
         rs, cs = tiling.slices(i)
         win = valid_img[rs, cs]
@@ -1372,27 +1499,24 @@ def _probe_windows(tiling, columns, valid_img, n_probe, max_added,
         if not win.any():
             probes_all.append(probes)
             continue
-        covered = np.zeros((L, L), bool)
+        covered = np.zeros((lag_side, lag_side), bool)
 
         def take(py, px):
-            col = columns(py, px, reach=r)
-            patch, inside = _lag_patch(col, valid_img, py, px, r, rs, cs)
+            col = columns(py, px, reach=xi_c)
+            patch, inside = _lag_patch(col, valid_img, py, px, xi_c, rs, cs)
             sums[i] += np.where(inside, patch, 0.0)
             counts[i] += inside
             probes.append((py, px))
-            pk, sh = columns.beyond(py, px, r)
+            pk, sh = columns.beyond(py, px, xi_c)
             peak[i] = pk if np.isnan(peak[i]) else max(peak[i], pk)
             share[i] = sh if np.isnan(share[i]) else max(share[i], sh)
             col_range[i] = max(col_range[i], columns.ranges[(py, px)])
             return inside | inside[::-1, ::-1]
 
-        if win.all():                    # unmasked window: the box lattice
-            cands = tiling.probe_candidates(i, n_probe)
-        else:
-            cands = _window_candidates(tiling, i, valid_img)
+        cands = per_window_cands[i]
         for (py, px) in cands[:n_probe]:
             covered |= take(py, px)
-        eligible = _eligible_lags(win, r)
+        eligible = _eligible_lags(win, xi_c)
         need = eligible & ~covered
         if need.any():
             (r0, c0) = tiling.origins[i]
@@ -1400,22 +1524,28 @@ def _probe_windows(tiling, columns, valid_img, n_probe, max_added,
             for k, (py, px) in enumerate(cands):
                 rank[py - r0, px - c0] = k
             added = 0
+            near_win = near_img[rs, cs]
             while need.any():
                 if added >= max_added:
                     capped[i] = int(need.sum())
                     break
-                gain = _coverage_gain(win, need, r)
-                best = gain.max()
+                gain = _coverage_gain(win, need, xi_c)
+                gain_clean = np.where(~near_win, gain, 0)
+                use_gain = gain_clean if gain_clean.max() > 0 else gain
+                best = use_gain.max()
                 if best <= 0:            # cannot happen for eligible lags
                     break
-                at = np.argwhere(gain == best)
+                at = np.argwhere(use_gain == best)
                 k = int(np.argmin(rank[at[:, 0], at[:, 1]]))
                 covered |= take(int(at[k, 0] + r0), int(at[k, 1] + c0))
                 added += 1
                 need = eligible & ~covered
         probes_all.append(probes)
     return dict(sums=sums, counts=counts, probes=probes_all, capped=capped,
-                peak=peak, share=share, column_range=col_range)
+                peak=peak, share=share, column_range=col_range,
+                rim_fallback_windows=rim_fallback_windows,
+                unexcluded_fallback_windows=unexcluded_fallback_windows,
+                avoided_near_adopted=avoided_near_adopted)
 
 
 def _probe_tol(tol, fraction, inferred):
@@ -1428,7 +1558,7 @@ def _probe_tol(tol, fraction, inferred):
         return cap
     tol = float(tol)
     if inferred and tol > cap * (1.0 + 1e-9):
-        logger.warning("probe local covariance: tol=%g is larger than a tenth of "
+        logger.warning("sample window kernels: tol=%g is larger than a tenth of "
                        "xi_c_fraction=%g; the columns the correlation-range "
                        "rule reads are solved at tol=%g, "
                        "so their solve error cannot extend the range",
@@ -1437,21 +1567,24 @@ def _probe_tol(tol, fraction, inferred):
     return tol
 
 
-def probe_local_covariance(diff: DifferenceResult, window=None, n_probe=1,
+def sample_window_kernels(diff: DifferenceResult, window=None, n_probe=1,
                     tol=None, maxiter=1500, covariance=SCENE_INDEPENDENT, *,
                     xi_c=None, xi_c_fraction=XI_C_FRACTION, window_min=None,
                     max_added_probes=MAX_ADDED_PROBES,
                     beyond_range_share_max=BEYOND_RANGE_SHARE_MAX,
                     max_reprobes=MAX_REPROBES,
                     batch_probes=True, xi_c_leakage=XI_C_LEAKAGE,
-                    probe_spacing_ratio=PROBE_SPACING_RATIO) -> LocalCovariance:
-    r"""Deterministic window kernels from exact covariance columns --
+                    probe_spacing_ratio=PROBE_SPACING_RATIO,
+                    transient_exclusion_radius=None) -> WindowKernels:
+    r"""DETERMINISTIC window kernels from exact covariance columns --
     the production route (no Monte Carlo enters any frozen operator),
     following paper Sec. 5.5.
 
     Correlation range.  With ``xi_c=None`` the correlation range of C is
     read off the exact columns C e_l this
-    call computes (each a full-frame vector): a column reads the smallest
+    call computes (each a full-frame vector with ``batch_probes=False``;
+    by default the grouped columns are read inside their cells, see
+    ``batch_probes``): a column reads the smallest
     Chebyshev lag r = max(|xi_x|, |xi_y|) >= 1 beyond which it keeps at most
     ``xi_c_leakage`` (`XI_C_LEAKAGE` = 1e-2) of its absolute mass on valid
     pixels.  The
@@ -1462,7 +1595,7 @@ def probe_local_covariance(diff: DifferenceResult, window=None, n_probe=1,
     was built with, the tiling is rebuilt at the larger range and the
     windows are re-probed (columns already computed are reused), at most
     ``max_reprobes`` (`MAX_REPROBES` = 2) times; every round is recorded
-    (``LocalCovariance.probe_rounds``), and a range still growing at the limit is
+    (``WindowKernels.probe_rounds``), and a range still growing at the limit is
     refused with `RangeConvergenceError` and its complete probe history.
     ``xi_c_fraction`` (`XI_C_FRACTION` = 3e-3) no longer sets the range; it
     bounds the probe-solve tolerance and the grouped-probe crosstalk warning.
@@ -1497,13 +1630,13 @@ def probe_local_covariance(diff: DifferenceResult, window=None, n_probe=1,
 
     Range record.  Per window, the share of the probe columns' absolute
     mass that lies beyond xi_c
-    (``LocalCovariance.beyond_range_share``, the largest over the window's probe
+    (``WindowKernels.beyond_range_share``, the largest over the window's probe
     columns), the range they read (``column_range``) and the largest
     single entry beyond xi_c (``beyond_range``) are recorded, and ONE
     warning names the windows whose share exceeds
     ``beyond_range_share_max`` (`BEYOND_RANGE_SHARE_MAX` = 0.10), a
     deliberately crude limit: the quality control of the truncation is
-    the Sec. 6.2 check (`whitening_check`).  `LocalCovariance.range_record`
+    the Sec. 6.2 check (`whitening_check`).  `WindowKernels.range_record`
     returns the whole record.
 
     Kernels.  Per window n, the sampled kernel varrho_n^diamond(xi) of
@@ -1517,10 +1650,32 @@ def probe_local_covariance(diff: DifferenceResult, window=None, n_probe=1,
     (the eligible pairs Q_n(xi) of Eq. "local-frozen-kernel"), with its
     own count |S_n(xi)|.
 
-    Probes.  The first ``n_probe`` probes are the
+    Probes (with joint-member transient exclusion).  The first
+    ``n_probe`` probes are the
     valid pixel nearest the centre of the interior box and then the box
     lattice of `WindowTiling.probe_candidates` (a window whose box is
-    masked starts in its rim).  A lag is covered when a sampled pair
+    masked starts in its rim).  On an active joint-fit member
+    (``diff.weighted_science_exposure`` present and not ``scene_only``),
+    the covariance columns of C_J inside the transient PSF footprint keep
+    nearly unreduced single-reference variance because the weighting
+    operator M(b) profiles out the adopted transient template triplet at
+    ``x_adopted``; probe candidates within Euclidean distance
+    ``transient_exclusion_radius`` (shared-plane coordinate units, matching
+    `photometry.support_weight`) of ``x_adopted`` are therefore skipped so
+    the window kernel samples the background covariance.  When
+    ``transient_exclusion_radius=None`` (default), the radius is adapted to
+    the PSF size via ``max(4.0, 1.5 * foot)`` where ``foot`` is the
+    1e-3-of-peak radius of the member's adopted template ``t`` on the
+    native grid (the footprint rule of `photometry.support_weight`, which
+    applies it to the delivered template V t); passing ``0`` disables
+    the exclusion.  Note the small-tile / window tradeoff: if a window's
+    interior box is smaller than or comparable to the exclusion disk (for
+    example on a very small tile or with an overly large manual
+    ``transient_exclusion_radius``), all interior-box candidates may be
+    excluded, forcing probes into the window rim (or, if the entire window
+    is covered, back to unexcluded valid pixels); both cases emit an
+    explicit warning and are recorded in ``transient_exclusion`` inside
+    `range_record`.  A lag is covered when a sampled pair
     exists at xi or at -xi: the pair sampled at -xi from probe l is the
     pair (l - xi, l) of lag xi, read from the other column by the
     symmetry of C, and the symmetrisation of Eq. "sampled-kernel" gives
@@ -1531,7 +1686,8 @@ def probe_local_covariance(diff: DifferenceResult, window=None, n_probe=1,
     depth); at most ``max_added_probes`` (`MAX_ADDED_PROBES` = 8) are
     added per window, and lags left uncovered by the cap are recorded
     (``capped_lags``) and warned about.  So a lag is MISSING only when
-    Q_n(xi) is empty, as Eq. "corrected-kernel" prints (then Q_n(-xi) is
+    Q_n(xi) is empty, as Eq. "sampled-kernel" implies (S_n(xi) is nonempty
+    wherever pairs exist; when Q_n(xi) is empty, Q_n(-xi) is
     empty too: a missing lag never has a mirror), or when the cap left it
     uncovered: the fill step of K_n takes it from the nearest window whose
     kernel has it (ties to the lowest index; counted in ``supplied_lags``
@@ -1543,13 +1699,15 @@ def probe_local_covariance(diff: DifferenceResult, window=None, n_probe=1,
     "sampled-kernel") and EVERY lag of the square is retained -- no
     radial taper.  The positivity correction (the zero-lag step of K_n,
     Eq. "corrected-kernel"; recipe: the note's Eq. recipe-floor) is
-    applied by `LocalCovariance` when a spectrum is asked for; a relative
+    applied by `WindowKernels` when a spectrum is asked for; a relative
     increase above 5 % of the zero-lag variance is warned about.
 
-    Each column is one covariance action of the model (a fixed chain of
-    ridged solves, checked by the model's convergence policy),
-    computed once per pixel in the call.  No noise realization
-    enters anywhere.
+    With ``batch_probes=False``, each column is one covariance action of
+    the model (a fixed chain of ridged solves, checked by the model's
+    convergence policy), computed once per pixel in the
+    call; by default the first probes share grouped actions and a column
+    can be evaluated more than once (``batch_probes``).  No noise
+    realization enters anywhere.
 
     covariance : 'scene-independent' (default) -- the covariance C of the
         native difference (the columns carry the Xi~ diagonal at lag zero
@@ -1589,7 +1747,7 @@ def probe_local_covariance(diff: DifferenceResult, window=None, n_probe=1,
         ``batch_probes=False`` keeps the one-action-per-column evaluation
         bit-identical to the pre-batching code.
 
-    Returns a `LocalCovariance` with ``source='probe'``; freeze it before it
+    Returns a `WindowKernels` with ``source='probe'``; freeze it before it
     touches data, and keep every product of it on this one map.
 
     Paper
@@ -1623,9 +1781,14 @@ def probe_local_covariance(diff: DifferenceResult, window=None, n_probe=1,
       ``xi_c_leakage`` (1e-2), with re-probing (the paper takes
       xi_c as given); the window side w = min(max(window_min, 4 xi_c), frame side) with
       s = w - 2 xi_c is the implementation's rule within Eq. 134 (eq:window-parameters);
-      the probe order (box centre, box lattice, rim by depth) prescribes S_n; the range
-      record; a covariance OBJECT (e.g. the physical one) gives a kernel set
-      that only the detection map reads.
+      the probe order (box centre, box lattice, rim by depth) prescribes S_n, with Euclidean
+      PSF-footprint exclusion around ``x_adopted`` on a joint-fit member
+      (``transient_exclusion_radius``); the range record; a covariance
+      OBJECT (e.g. the physical one) gives a diagnostic kernel set only;
+      the grouped multi-impulse probing (``batch_probes``, default True)
+      and its pilot round, which read the columns of Eq. 143
+      (eq:sampled-kernel) inside cells, exact only under Eq. 132
+      (eq:lag-truncation).
     """
     valid = _valid_mask(diff)
     xp = diff.model.xp
@@ -1660,7 +1823,7 @@ def probe_local_covariance(diff: DifferenceResult, window=None, n_probe=1,
         probe_tol = None if own is None else float(own)
         if (inferred and probe_tol is not None
                 and probe_tol > COLUMN_TOL_PER_FRACTION * frac * (1.0 + 1e-9)):
-            logger.warning("probe local covariance: the covariance object solves its "
+            logger.warning("sample window kernels: the covariance object solves its "
                            "columns at tol=%g, larger than a tenth of "
                            "xi_c_fraction=%g; its solve error "
                            "may extend the correlation range read from them",
@@ -1668,12 +1831,16 @@ def probe_local_covariance(diff: DifferenceResult, window=None, n_probe=1,
     else:
         probe_tol = _probe_tol(tol, frac, inferred)
         cov = _scene_independent_covariance(diff, covariance, probe_tol, maxiter,
-                                            "probe_local_covariance")
+                                            "sample_window_kernels")
         component = SCENE_INDEPENDENT
     Vimg = valid.reshape(ny, nx)
     if not Vimg.any():
         raise ValueError("no valid science pixel: no covariance column can "
                          "be probed")
+    Pimg, near, excl_info = _transient_probe_exclusion(
+        diff, Vimg, transient_exclusion_radius
+    )
+    Pimg_safe = Pimg if Pimg.any() else Vimg
     columns = _Columns(cov, xp, Vimg, diff.science_operator.nsamp, leakage)
 
     # ---- the correlation range xi_c of C: the
@@ -1682,7 +1849,7 @@ def probe_local_covariance(diff: DifferenceResult, window=None, n_probe=1,
     # it decides the first layout and serves as the batch check's
     # reference.
     if inferred:
-        at = _nearest_valid(Vimg, ny // 2, nx // 2)
+        at = _nearest_valid(Pimg_safe, ny // 2, nx // 2)
         columns(*at)
         xi, source = columns.ranges[at], "inferred"
     else:
@@ -1704,7 +1871,7 @@ def probe_local_covariance(diff: DifferenceResult, window=None, n_probe=1,
             # centre + pilot, with saturated pilot cells recomputed alone.
             p_spacing = _probe_spacing(xi, ratio)
             pilot = list(dict.fromkeys(
-                _nearest_valid(Vimg, py, px)
+                _nearest_valid(Pimg_safe, py, px)
                 for py, px in ((0, 0), (0, nx - 1), (ny - 1, 0),
                                (ny - 1, nx - 1), (0, nx // 2),
                                (ny - 1, nx // 2), (ny // 2, 0),
@@ -1753,14 +1920,15 @@ def probe_local_covariance(diff: DifferenceResult, window=None, n_probe=1,
         if (window is not None and s < 2 * xi
                 and max(len(set(tiling.origins[:, 0].tolist())),
                         len(set(tiling.origins[:, 1].tolist()))) > 1):
-            logger.warning("probe local covariance: the given window=%d with xi_c=%d "
+            logger.warning("sample window kernels: the given window=%d with xi_c=%d "
                            "leaves the stride s = w - 2 xi_c = %d below 2 xi_c: "
                            "%d windows (a window side of at least 4 xi_c = %d "
                            "keeps s >= w / 2)", w, xi, s, len(tiling), 4 * xi)
         pre = (columns.actions, len(columns.store), columns.batched_columns,
                columns.single_columns, columns.saturated_recomputed)
         res = _probe_windows(tiling, columns, Vimg, n_probe, max_added,
-                             batch=batch_probes, spacing_ratio=ratio)
+                             batch=batch_probes, spacing_ratio=ratio,
+                             near=near)
         read, read_at = columns.largest_range()
         rec = dict(xi_c=int(xi), window=int(w), stride=int(s),
                    windows=int(len(tiling)), range_read=int(read),
@@ -1797,14 +1965,13 @@ def probe_local_covariance(diff: DifferenceResult, window=None, n_probe=1,
                 xi_c_fraction=frac, probe_tol=probe_tol,
                 total_valid_pixels=int(Vimg.sum()),
                 covariance_actions=int(columns.actions)))
-        logger.info("probe local covariance: the column at %s reads a correlation "
+        logger.info("sample window kernels: the column at %s reads a correlation "
                     "range of %d > xi_c = %d; the windows are re-probed at "
                     "xi_c = %d (round %d)", read_at, read, xi,
                     read, len(rounds) + 1)
         xi, at = read, read_at
 
-    r = xi
-    L = 2 * r + 1
+    lag_side = 2 * xi + 1
     n_win = len(tiling)
     probes_all, counts, capped = res["probes"], res["counts"], res["capped"]
     good = counts > 0
@@ -1850,7 +2017,7 @@ def probe_local_covariance(diff: DifferenceResult, window=None, n_probe=1,
                 borrowed.append((int(i), int(j), int(take_b.sum())))
                 miss &= ~take_b
         if miss.any():
-            missing = (np.argwhere(miss) - r).tolist()
+            missing = (np.argwhere(miss) - xi).tolist()
             raise ValueError(
                 f"window {i} (origin {tuple(tiling.origins[i])}): no valid "
                 f"pixel pair at retained lag(s) {missing[:8]}"
@@ -1861,13 +2028,13 @@ def probe_local_covariance(diff: DifferenceResult, window=None, n_probe=1,
                 "undefined there.  Unmask pixels or use a smaller "
                 "correlation range")
     if capped.any():
-        logger.warning("probe local covariance: the probe cap (%d added per window) "
+        logger.warning("sample window kernels: the probe cap (%d added per window) "
                        "left %d lag(s) with eligible pairs unsampled in "
                        "window(s) %s; they are filled from the nearest window "
                        "that has them", max_added, int(capped.sum()),
                        np.flatnonzero(capped).tolist())
     if supplied.any():
-        logger.warning("probe local covariance: %d missing lag(s) of window(s) %s -- "
+        logger.warning("sample window kernels: %d missing lag(s) of window(s) %s -- "
                        "no sampled pair at xi or -xi -- were filled from "
                        "another window's kernel (the fill step of K_n): %s",
                        int(supplied.sum()), np.flatnonzero(supplied).tolist(),
@@ -1880,8 +2047,8 @@ def probe_local_covariance(diff: DifferenceResult, window=None, n_probe=1,
             j = next(int(j) for j in order if measured[j])
             kernels[i] = kernels[j].copy()
             donors.append(f"{int(i)} <- {j}")
-        supplied[~measured] = L ** 2
-        logger.warning("probe local covariance: windows %s have no valid pixel; "
+        supplied[~measured] = lag_side ** 2
+        logger.warning("sample window kernels: windows %s have no valid pixel; "
                        "each takes the kernel of the nearest probed window "
                        "(%s)", np.flatnonzero(~measured).tolist(),
                        ", ".join(donors))
@@ -1902,14 +2069,38 @@ def probe_local_covariance(diff: DifferenceResult, window=None, n_probe=1,
             crosstalk = float(8.0 * tail / c0)
     if (columns.batch_check is not None
             and columns.batch_check > COLUMN_TOL_PER_FRACTION * frac):
-        logger.warning("probe local covariance: the batched probe read of the "
+        logger.warning("sample window kernels: the batched probe read of the "
                        "centre column departs from its single-column "
                        "value by %.3e of the zero lag over the lag "
                        "square, above a tenth of xi_c_fraction=%g (the "
                        "probe columns' solve tolerance): the covariance's "
                        "tails violate the finite-range assumption of the "
                        "multi-impulse probing", columns.batch_check, frac)
-    local_covariance = LocalCovariance(component, tiling, kernels, source="probe",
+    if excl_info["active"]:
+        excl_info.update(
+            avoided_initial_probes=int(res["avoided_near_adopted"]),
+            rim_fallback_windows=list(res["rim_fallback_windows"]),
+            unexcluded_fallback_windows=list(res["unexcluded_fallback_windows"]),
+        )
+        if res["unexcluded_fallback_windows"]:
+            logger.warning(
+                "sample window kernels: transient_exclusion_radius=%.2f covers every "
+                "valid pixel of window(s) %s (frame %d x %d, window=%d, xi_c=%d); "
+                "falling back to unexcluded valid pixel(s) there.  Consider a larger "
+                "tile/window or a smaller transient_exclusion_radius",
+                excl_info["radius"], res["unexcluded_fallback_windows"],
+                ny, nx, tiling.window, xi,
+            )
+        if res["rim_fallback_windows"]:
+            logger.warning(
+                "sample window kernels: transient_exclusion_radius=%.2f leaves fewer "
+                "than n_probe=%d clean interior-box pixel(s) in window(s) %s "
+                "(window=%d, xi_c=%d), forcing probe(s) into the window rim; "
+                "review the tile/window size against transient_exclusion_radius",
+                excl_info["radius"], n_probe, res["rim_fallback_windows"],
+                tiling.window, xi,
+            )
+    window_kernels = WindowKernels(component, tiling, kernels, source="probe",
                    space="native", probes=probes_all, counts=counts,
                    supplied_lags=supplied, xi_c_source=source,
                    xi_c_fraction=frac, xi_c_probe=at,
@@ -1923,39 +2114,40 @@ def probe_local_covariance(diff: DifferenceResult, window=None, n_probe=1,
                    crosstalk_bound=crosstalk,
                    valid_pixels=[int(Vimg[tiling.slices(j)].sum())
                                  for j in range(len(tiling))],
-                   total_valid_pixels=int(Vimg.sum()))
-    local_covariance.valid = np.asarray(valid, bool).ravel().copy()   # the probing mask
-    local_covariance.covariance_actions = columns.actions
+                   total_valid_pixels=int(Vimg.sum()),
+                   transient_exclusion=excl_info)
+    window_kernels.valid = np.asarray(valid, bool).ravel().copy()   # the probing mask
+    window_kernels.covariance_actions = columns.actions
     share = res["share"]
     over = np.flatnonzero(np.nan_to_num(share, nan=0.0) > share_max)
     if over.size:
-        logger.warning("probe local covariance: the probe columns of window(s) %s "
+        logger.warning("sample window kernels: the probe columns of window(s) %s "
                        "hold more than %.0f%% of their absolute mass beyond "
                        "the correlation range xi_c = %d (largest %.1f%%), the "
                        "covariance the lag truncation of Eq. 'lag-truncation' "
                        "drops; a crude limit: the Sec. 6.2 "
                        "whitening check measures the effect", over.tolist(),
-                       100.0 * share_max, r, 100.0 * float(np.nanmax(share)))
-    rep = local_covariance.correction_summary()
+                       100.0 * share_max, xi, 100.0 * float(np.nanmax(share)))
+    rep = window_kernels.correction_summary()
     rel = rep["relative_increase"]
-    logger.info("probe local covariance (%s component, deterministic): %d windows "
+    logger.info("sample window kernels (%s component, deterministic): %d windows "
                 "(w=%d, xi_c=%d %s, s=%d, p=%d), %d probes, %d covariance "
                 "actions in %d probing round(s); %d lag(s) from the mirror, "
                 "%d missing lag(s) filled; largest share beyond xi_c %.3g; "
                 "zero-lag increase on %d windows (max %.3g of the zero-lag "
-                "variance)", component, n_win, tiling.window, r, source,
-                tiling.stride, local_covariance.pad, sum(len(p) for p in probes_all),
+                "variance)", component, n_win, tiling.window, xi, source,
+                tiling.stride, window_kernels.pad, sum(len(p) for p in probes_all),
                 columns.actions, len(rounds), int(mirror.sum()),
                 int(supplied.sum()),
                 float(np.nanmax(share)) if np.isfinite(share).any() else 0.0,
                 rep["n_corrected"], float(np.max(rel)) if rel.size else 0.0)
     if rel.size and np.max(rel) > 0.05:
-        logger.warning("probe local covariance: the zero-lag increase reaches "
+        logger.warning("sample window kernels: the zero-lag increase reaches "
                        "%.1f%% of the zero-lag variance (windows %s above "
                        "5%%): review the correlation range and the local "
                        "variation", 100 * float(np.max(rel)),
                        np.flatnonzero(rel > 0.05).tolist())
-    return local_covariance
+    return window_kernels
 
 
 class WhiteningTransform:
@@ -1966,7 +2158,7 @@ class WhiteningTransform:
     W3 / W5 of Table 1 on a reference-only product, W4 / W6 on a joint
     member (kernels from C_J).
 
-    V-bullet is the SAME map `whitened_image` applies (it calls this
+    V-bullet is the SAME map `delivered_difference` applies (it calls this
     class).  Per window n of the `WindowTiling`: Crop_n (the window's
     pixels; Scatter has put zeros at masked positions), ZP_p to the
     p = w + xi_c grid, the filter Lambda_n^{-1/2} on the corrected
@@ -1976,15 +2168,17 @@ class WhiteningTransform:
     "local-blend-profile", normalised so the contributing weights sum to
     one at every output pixel, and Gather back to the valid pixels:
 
-        V = Gather diag(1/G) sum_n Fill_n M_n U_n Crop_n Scatter ,
-        V^H = Gather sum_n Fill_n U_n M_n Crop_n diag(1/G) Scatter ,
+        V = Gather diag(1 / sum_n' Fill_n'(varpi_n')) sum_n Fill_n varpi_n U_n Crop_n Scatter ,
+        V^H = Gather sum_n Fill_n U_n varpi_n Crop_n diag(1 / sum_n' Fill_n'(varpi_n')) Scatter ,
 
-    with M_n the blend weight and G = sum_n Fill_n(varpi_n).  U_n is
+    with varpi_n the blend weight on W_n (applied by multiplication) and the
+    normaliser sum_n' Fill_n'(varpi_n') the denominator of varpi-bar_n (Eq.
+    "ideal-local-whitener-blend").  U_n is
     self-adjoint because Lambda_n is real and even, so the adjoint
     differs only in the order of the weight and the filter (Eq.
     "adopted-whitening-adjoint": u_n = Crop_n(varpi-bar_n . Scatter v)).
 
-    local_covariance   : the frozen `LocalCovariance` (scene-independent component, native
+    kernels : the frozen `WindowKernels` (scene-independent component, native
             space).
     valid : optional flat validity mask; masked pixels are zeroed on
             input and output.  On input they are selected away, not
@@ -1993,10 +2187,10 @@ class WhiteningTransform:
             are exactly zero when the valid inputs are finite, but a
             non-finite valid input spreads through its windows and
             reaches them as NaN.  Default: the mask the kernels were
-            probed on (``local_covariance.valid``, set by `probe_local_covariance`), else
+            probed on (``kernels.valid``, set by `sample_window_kernels`), else
             every pixel.
     allow_ensemble : accept kernels measured from a Monte Carlo ensemble
-            (``local_covariance.source == 'ensemble'``). Disabled by default
+            (``kernels.source == 'ensemble'``). Disabled by default
             because ensemble estimates are for validation only.
 
     A complex input is mapped part by part (V-bullet is real), so the
@@ -2010,8 +2204,7 @@ class WhiteningTransform:
     Paper
     -----
     Sec. 5.5 (sec:local-whitening), Local-Stationary Whitening.
-      local_covariance         the frozen kernels \widehat\varrho_{\oslash,n} on the windows
-      \mathsf W_n
+      kernels     the frozen kernels \widehat\varrho_{\oslash,n} on the windows \mathsf W_n
                                      Eqs. 143 (eq:sampled-kernel), 144 (eq:corrected-kernel)
       valid       the valid pixels that Scatter and Gather select
                                                          Eq. 142 (eq:adopted-whitening-action)
@@ -2037,43 +2230,60 @@ class WhiteningTransform:
         """Validity mask in the delivered domain, shared with the input mask."""
         return self.valid
 
-    def __init__(self, local_covariance: "LocalCovariance", valid=None, allow_ensemble=False):
-        if _component_name(local_covariance.component) != SCENE_INDEPENDENT:
+    @property
+    def local_covariance(self):
+        raise AttributeError(
+            "WhiteningTransform.local_covariance was renamed to WhiteningTransform.kernels"
+        )
+
+    def __init__(self, kernels: "WindowKernels" = None, valid=None, allow_ensemble=False, **kwargs):
+        if "local_covariance" in kwargs:
+            raise TypeError(
+                "WhiteningTransform(..., local_covariance=...) was renamed to "
+                "WhiteningTransform(kernels, ...)"
+            )
+        if kwargs:
+            bad = next(iter(kwargs))
+            raise TypeError(
+                f"WhiteningTransform() got an unexpected keyword argument {bad!r}"
+            )
+        if kernels is None:
+            raise TypeError(
+                "WhiteningTransform() missing 1 required positional argument: 'kernels'"
+            )
+        if _component_name(kernels.component) != SCENE_INDEPENDENT:
             raise ValueError(
                 "the whitening map is built from the scene-independent "
-                f"component; this covariance is '{local_covariance.component}'-mode")
-        if getattr(local_covariance, "space", "native") != "native":
+                f"component; this covariance is '{kernels.component}'-mode")
+        if getattr(kernels, "space", "native") != "native":
             raise ValueError(
                 "this covariance already describes a transformed product "
-                f"(space='{local_covariance.space}'); the whitening map is built from "
+                f"(space='{kernels.space}'); the whitening map is built from "
                 "the native difference covariance")
-        if getattr(local_covariance, "source", "probe") == "ensemble" and not allow_ensemble:
+        if getattr(kernels, "source", "probe") == "ensemble" and not allow_ensemble:
             raise ValueError(
                 "these kernels were measured from a Monte Carlo ensemble; "
-                "the ensemble checks operators, it never "
-                "builds them -- probe the kernels with probe_local_covariance "
+                "the ensemble checks operators and never builds them -- "
+                "sample the kernels with sample_window_kernels "
                 "(pass allow_ensemble=True only to validate the ensemble "
                 "estimator)")
-        self.local_covariance = local_covariance
-        self.tiling = local_covariance.tiling
-        self.shape = local_covariance.shape
+        self.kernels = kernels
+        self.tiling = kernels.tiling
+        self.shape = kernels.shape
         ny, nx = self.shape
         if valid is None:
-            valid = getattr(local_covariance, "valid", None)
+            valid = getattr(kernels, "valid", None)
         self.valid = (np.ones(ny * nx, bool) if valid is None
                       else np.asarray(valid, bool).ravel())
-        self.W, self.pad = (
-            local_covariance.window,
-            local_covariance.pad,
-        )  # nominal side, p = w + xi_c
-        self.g = [self.tiling.weight(i) for i in range(len(self.tiling))]
-        G = np.zeros(self.shape)
+        self.pad = kernels.pad              # p = w + xi_c
+        self._weights = [self.tiling.weight(i) for i in range(len(self.tiling))]
+        weight_sum = np.zeros(self.shape)
         for i in range(len(self.tiling)):
             rs, cs = self.tiling.slices(i)
-            G[rs, cs] += self.g[i]
-        self.G = np.maximum(G, 1e-12)
+            weight_sum[rs, cs] += self._weights[i]
+        self._weight_sum = np.maximum(weight_sum, 1e-12)
         # per-window filter 1/sqrt(Lambda_n) on the padded grid, frozen once
-        self._filt = [1.0 / np.sqrt(local_covariance.spectrum(i, self.pad))
+        self._filt = [1.0 / np.sqrt(kernels.spectrum(i, self.pad))
                       for i in range(len(self.tiling))]
 
     # -- one window's self-adjoint filter -------------------------------
@@ -2108,8 +2318,8 @@ class WhiteningTransform:
         acc = np.zeros(self.shape)
         for i in range(len(self.tiling)):
             rs, cs = self.tiling.slices(i)
-            acc[rs, cs] += self.g[i] * self._filter_window(X[rs, cs], i)
-        return (acc / self.G).ravel() * self.valid
+            acc[rs, cs] += self._weights[i] * self._filter_window(X[rs, cs], i)
+        return (acc / self._weight_sum).ravel() * self.valid
 
     def adjoint(self, y):
         r"""V-bullet^H y, i.e. (V-bullet_p^l)^* y^p of Eq.
@@ -2132,11 +2342,11 @@ class WhiteningTransform:
             return self.adjoint(y.real) + 1j * self.adjoint(y.imag)
         ny, nx = self.shape
         Y = (np.where(self.valid, y.astype(float).ravel(), 0.0).reshape(ny, nx)
-             / self.G)
+             / self._weight_sum)
         acc = np.zeros(self.shape)
         for i in range(len(self.tiling)):
             rs, cs = self.tiling.slices(i)
-            acc[rs, cs] += self._filter_window(self.g[i] * Y[rs, cs], i)
+            acc[rs, cs] += self._filter_window(self._weights[i] * Y[rs, cs], i)
         return acc.ravel() * self.valid
 
 
@@ -2148,13 +2358,14 @@ class IdentityTransform:
     difference D|_I of Eq. "native-difference" IS the delivered difference,
     and every route of the package that takes a transform -- the
     support-confined weight, the delivered variance, the Monte Carlo map,
-    the bias cap, the leverage -- runs on it with V = I (paper Sec. 3: "form
+    the package's bias cap (beyond the paper), the leverage -- runs on it
+    with V = I (paper Sec. 3: "form
     the native difference with V = I").
 
     It has the interface of `WhiteningTransform`: ``apply`` and
     ``adjoint`` (flat in, flat out; the same map, since I is self-adjoint),
     ``valid``, ``shape`` and ``name`` = "identity"; there are no kernels
-    (``local_covariance`` is None).
+    (``kernels`` is None).
 
     valid : optional flat validity mask.  Masked pixels are zeroed on
             input and output -- selected away, not multiplied by zero, so a
@@ -2183,7 +2394,13 @@ class IdentityTransform:
     #: the science-side transformation this class applies
     name = "identity"
     #: no window kernels behind V = I
-    local_covariance = None
+    kernels = None
+
+    @property
+    def local_covariance(self):
+        raise AttributeError(
+            "IdentityTransform.local_covariance was renamed to IdentityTransform.kernels"
+        )
 
     @property
     def output_valid(self):
@@ -2219,15 +2436,15 @@ class IdentityTransform:
         return self._map(y)
 
 
-def whitened_image(diff: DifferenceResult, local_covariance: LocalCovariance,
-                   allow_ensemble=False) -> np.ndarray:
+def delivered_difference(diff: DifferenceResult, kernels: WindowKernels = None,
+                         allow_ensemble=False, **kwargs) -> np.ndarray:
     r"""The delivered difference image D-bullet of paper Eq.
     "delivered-difference" (reference-only product or joint member):
     the native difference D|_I through the adopted whitening V-bullet of
     Sec. 5.5 -- per window the filter Lambda_n^{-1/2} of Eq.
     "ideal-local-whitener-action" on the p = w + xi_c grid, the windows
     blended by Eq. "ideal-local-whitener-blend".  This is
-    `WhiteningTransform(local_covariance).apply` on the difference, one map.
+    `WhiteningTransform(kernels).apply` on the difference (one map).
 
     Requires the scene-independent component: the paper's whitening
     V = C^{-1/2} (Eq. "practical-background-whitening") is built from
@@ -2242,8 +2459,7 @@ def whitened_image(diff: DifferenceResult, local_covariance: LocalCovariance,
     -----
     Sec. 5.5 (sec:local-whitening), Local-Stationary Whitening.
       diff        the native difference D_{\oslash}|_I            Eq. 123 (eq:native-difference)
-      local_covariance         the kernels \widehat\varrho_{\oslash,n} of \mathcal
-      V^\bullet_{\oslash}
+      kernels     the kernels \widehat\varrho_{\oslash,n} of \mathcal V^\bullet_{\oslash}
                   Eq. 144 (eq:corrected-kernel), Eq. 142 (eq:adopted-whitening-action)
       returns     the delivered difference D^\bullet_{\oslash}    Eq. 146 (eq:delivered-difference)
     Formula, Eq. 146:  (D^\bullet_{\oslash})_p:=(\mathcal V^\bullet_{\oslash})_p{}^\ell
@@ -2251,20 +2467,34 @@ def whitened_image(diff: DifferenceResult, local_covariance: LocalCovariance,
     Beyond the paper: NaN on the masked pixels (a display convention; the map itself returns
       zeros there).
     """
-    if getattr(local_covariance, "space", "native") != "native":
+    if "local_covariance" in kwargs:
+        raise TypeError(
+            "delivered_difference(..., local_covariance=...) was renamed to "
+            "delivered_difference(diff, kernels, ...)"
+        )
+    if kwargs:
+        bad = next(iter(kwargs))
+        raise TypeError(
+            f"delivered_difference() got an unexpected keyword argument {bad!r}"
+        )
+    if kernels is None:
+        raise TypeError(
+            "delivered_difference() missing 1 required positional argument: 'kernels'"
+        )
+    if getattr(kernels, "space", "native") != "native":
         raise ValueError(
             "this covariance already describes a transformed product "
-            f"(space='{local_covariance.space}'); whitening is built from the native "
+            f"(space='{kernels.space}'); whitening is built from the native "
             "difference covariance")
-    if _component_name(local_covariance.component) != SCENE_INDEPENDENT:
+    if _component_name(kernels.component) != SCENE_INDEPENDENT:
         raise ValueError(
-            "background whitening uses the scene-independent component "
-            "only (paper Eq. 'practical-background-covariance'): build "
-            "the covariance with probe_local_covariance (the deterministic "
+            "the whitening uses the scene-independent component "
+            "only (paper Eq. 'practical-background-covariance'): sample "
+            "the kernels with sample_window_kernels (the deterministic "
             "production route); a physical-mode covariance is not V")
     valid = _valid_mask(diff)
     ny, nx = diff.shape
-    V = WhiteningTransform(local_covariance, valid=valid, allow_ensemble=allow_ensemble)
+    V = WhiteningTransform(kernels, valid=valid, allow_ensemble=allow_ensemble)
     out = np.asarray(V.apply(np.asarray(diff.difference, float).ravel()),
                      float).reshape(ny, nx)
     out[~valid.reshape(ny, nx)] = np.nan
@@ -2278,6 +2508,13 @@ def background_whitening_check(image, background_mask, *, max_lag=4, min_pairs=3
     or changes the frozen whitening. Source masking is external to this function;
     only nonfinite image values are excluded. The white-noise reference errors
     are indicative, not a multiple-testing calibration or an operator certificate.
+
+    Paper
+    -----
+    Beyond Secs. 2-6: an empirical check on one realization of the delivered background (the
+      adjacent-pixel correlation quoted in the paper's Roman demonstration, Sec. 7.2
+      (sec:roman-example)); the paper's assessment of the whitening is Sec. 6.2
+      (`whitening_check`).
     """
     image = np.asarray(image, dtype=float)
     mask = np.asarray(background_mask, dtype=bool)
@@ -2383,8 +2620,8 @@ def whitening_residual(diff: DifferenceResult, transform, pixels,
                               130 (eq:joint-matrix-free-covariance-action)
       returns     the columns (\mathscr E_{\oslash})_{pq} at the pixels q, their entries
                   (\mathscr E_{\oslash})_{qq} (``variance_departure``) and the off-diagonal
-                  max / rms                                       Eq. 156 (eq:wc-whitening-error)
-    Formula, Eq. 156:  (\mathscr E_{\oslash})_{pq}:=(\mathcal V^\bullet_{\oslash})_p{}^\ell
+                  max / rms                                       Eq. 157 (eq:wc-whitening-error)
+    Formula, Eq. 157:  (\mathscr E_{\oslash})_{pq}:=(\mathcal V^\bullet_{\oslash})_p{}^\ell
       (\mathcal C_{\oslash})_{\ell m}\bigl[(\mathcal V^\bullet_{\oslash})_q{}^m\bigr]^*
       -\delta_{pq}
     """
@@ -2417,20 +2654,20 @@ def whitening_residual(diff: DifferenceResult, transform, pixels,
             e = np.zeros(nsamp)
             e[flat] = 1.0
             E.append(e)
-            Y.append(np.asarray(transform.adjoint(e), float))   # V^H e_p
+            Y.append(np.asarray(transform.adjoint(e), float))   # V^H e_q
         Y = np.stack(Y)
         if apply_many is not None:
-            C = np.asarray(_to_host(apply_many(
+            cov_cols = np.asarray(_to_host(apply_many(
                 xp.asarray(Y.astype(complex))))).real.astype(float)
         else:
-            C = np.stack([np.asarray(_to_host(cov.apply(
+            cov_cols = np.stack([np.asarray(_to_host(cov.apply(
                 xp.asarray(y.astype(complex))))).real.astype(float)
-                for y in Y])                                   # C V^H e_p
+                for y in Y])                                   # C V^H e_q
         for j, (py, px) in enumerate(chunk):
             k = k0 + j
             flat = py * nx + px
-            col = np.asarray(transform.apply(C[j].ravel()), float).ravel()
-            rvec = (col - E[j]) * valid                        # V C V^H e_p - e_p
+            col = np.asarray(transform.apply(cov_cols[j].ravel()), float).ravel()
+            rvec = (col - E[j]) * valid                        # V C V^H e_q - e_q
             dep[k] = rvec[flat]
             others = valid.copy()
             others[flat] = False
@@ -2477,7 +2714,7 @@ def _spread_first(items, n, endpoint=True):
 _BOX_QUARTERS = ((1, 3), (3, 1), (1, 1), (3, 3))
 
 
-def _check_pixels(diff, local_covariance, x_adopted=None, n_per_class=3):
+def _check_pixels(diff, kernels, x_adopted=None, n_per_class=3):
     """The deterministic pixel sample of `whitening_check`: [(row, col)],
     their classes (`CHECK_CLASSES`), and for every class that holds fewer
     pixels than asked a record {class: dict(asked, n, reason)}.
@@ -2501,7 +2738,7 @@ def _check_pixels(diff, local_covariance, x_adopted=None, n_per_class=3):
     valid = _valid_mask(diff)
     ny, nx = diff.shape
     Vimg = valid.reshape(ny, nx)
-    tiling = local_covariance.tiling
+    tiling = kernels.tiling
     n = int(n_per_class)
     pixels, classes, shortfall = [], [], {}
     taken = np.zeros((ny, nx), bool)
@@ -2622,8 +2859,8 @@ def _check_pixels(diff, local_covariance, x_adopted=None, n_per_class=3):
     return pixels, classes, shortfall
 
 
-def whitening_check(diff: DifferenceResult, transform, local_covariance: LocalCovariance, *,
-                    x_adopted=None, n_per_class=3, tol=1e-3, maxiter=1500):
+def whitening_check(diff: DifferenceResult, transform, kernels: WindowKernels = None, *,
+                    x_adopted=None, n_per_class=3, tol=1e-3, maxiter=1500, **kwargs):
     r"""The Sec. 6.2 check of the adopted whitening (Eq.
     "wc-whitening-error") at a deterministic pixel sample, as the
     workflow runs it: `whitening_residual` at
@@ -2658,15 +2895,29 @@ def whitening_check(diff: DifferenceResult, transform, local_covariance: LocalCo
     Sec. 6.2 (sec:local-checks), Assessing Whitening Accuracy.
       transform   \mathcal V^\bullet_{\oslash} and its adjoint
                   Eqs. 142 (eq:adopted-whitening-action), 145 (eq:adopted-whitening-adjoint)
-      x_adopted   the adopted transient position \check\xv_{\star,b}
+      x_adopted   the adopted transient position \check{\bm{x}}_{\star,b}
                                                           Eq. 15 (eq:joint-adopted-template)
       returns     the columns of \mathscr E_{\oslash} at the sampled pixels q and their
-                  per-class summary                               Eq. 156 (eq:wc-whitening-error)
+                  per-class summary                               Eq. 157 (eq:wc-whitening-error)
     Beyond the paper: the fixed pixel sample (the classes of CHECK_CLASSES, ``n_per_class``
       each) and its summary; Sec. 6.2 says only "we select a subset of pixels q
       across the image frame".
     """
-    pixels, classes, shortfall = _check_pixels(diff, local_covariance, x_adopted, n_per_class)
+    if "local_covariance" in kwargs:
+        raise TypeError(
+            "whitening_check(..., local_covariance=...) was renamed to "
+            "whitening_check(diff, transform, kernels, ...)"
+        )
+    if kwargs:
+        bad = next(iter(kwargs))
+        raise TypeError(
+            f"whitening_check() got an unexpected keyword argument {bad!r}"
+        )
+    if kernels is None:
+        raise TypeError(
+            "whitening_check() missing 1 required positional argument: 'kernels'"
+        )
+    pixels, classes, shortfall = _check_pixels(diff, kernels, x_adopted, n_per_class)
     if shortfall:
         logger.info("whitening check: fewer pixels than asked -- %s",
                     "; ".join(f"{c}: {v['n']} of {v['asked']} ({v['reason']})"
@@ -2723,8 +2974,8 @@ _REMOVED = {
                              "undula.photometry.support_weight (Sec. 5.6)",
     "weight_certificate": "check the exact flux variance with the Monte "
                           "Carlo flux variance (NoiseEnsemble.flux_variance)",
-    "measure_local_covariance": "the ensemble-measured covariance is an internal "
-                         "test helper (ensemble_covariance.py)",
+    "measure_local_covariance": "the ensemble-measured covariance is a validation helper, "
+                         "an internal test helper (ensemble_covariance.py)",
 }
 
 
@@ -2733,12 +2984,23 @@ _REMOVED = {
 
 _MOVED_TO_EXACT = ("WhitenedFrame", "WhitenedStamp", "whitened_frame", "whitened_stamp")
 
+_RENAMED = {
+    "whitened_image": "delivered_difference",
+    "LocalCovariance": "WindowKernels",
+    "probe_local_covariance": "sample_window_kernels",
+}
+
 
 def __getattr__(name):
     if name in _REMOVED:
-        raise AttributeError(f"undula.whitening.{name} was removed: "
+        raise AttributeError(f"undula.whitening.{name} (formerly "
+                             f"undula.local_stationary_whitening.{name}) was removed: "
                              f"{_REMOVED[name]}")
     if name in _MOVED_TO_EXACT:
         raise AttributeError(f"undula.whitening.{name} is the exact whitening, which moved to "
                              f"undula.exact_whitening.{name}")
+    if name in _RENAMED:
+        raise AttributeError(
+            f"undula.whitening.{name} was renamed to undula.whitening.{_RENAMED[name]}"
+        )
     raise AttributeError(f"module 'undula.whitening' has no attribute {name!r}")

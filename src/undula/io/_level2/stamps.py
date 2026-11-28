@@ -79,7 +79,13 @@ STAMP_SUM_SPREAD_MAX = 1e-3
 # * "stpsf-calc-psf": a single-stamp FITS file from STPSF's calc_psf, read by its
 #   extension: OVERSAMP / OVERDIST are optics-level (not pixel-integrated),
 #   DET_SAMP / DET_DIST detector-sampled (pixel-integrated at oversampling 1;
-#   poppy writes OVERSAMP = 1 into their headers).
+#   poppy writes OVERSAMP = 1 into their headers); also the ``.npz`` grid of raw
+#   calc_psf stamps that `undula.io.write_epsf_grid` writes (``pixel_integrated``
+#   False: optics-level), which the loaders hand to the instrument's recipe.
+# * "stpsf-prepared": the output of an STPSF recipe (`undula.io.prepare_stpsf_overdist`,
+#   `prepare_stpsf_grid`, `prepare_stpsf_roman`, `prepare_stpsf_roman_grid`): the
+#   effective PSF e_r with the pixel window in it once, times the detector fine-cell
+#   area; it cannot receive the pixel window a second time.
 #
 # Pixel integration: ``pixel_integrated=None`` (default) takes the convention of
 # the input.  A declaration contradicting a psf_grid, a photutils input or a
@@ -403,8 +409,8 @@ def _resolve_psf_gauge(psf_gauge, stpsf, what, *, from_center=False):
     STPSF product's own ("header": the chief ray at the array centre), else
     a ValueError naming the declaration.  A declaration that
     contradicts an STPSF header raises, and so does a header recording a
-    source offset (its chief ray is then not at the array centre; not
-    supported until the STPSF module)."""
+    source offset (its chief ray is then not at the array centre; the STPSF
+    recipes in io/stpsf.py and io/stpsf_roman.py do not support source offsets)."""
     if stpsf is not None:
         off = stpsf.get("source_offset_arcsec")
         if off is not None and (off[0] != 0.0 or off[1] != 0.0):
