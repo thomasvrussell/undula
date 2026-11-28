@@ -1,3 +1,7 @@
+<p align="center">
+  <img src=".github/undula-banner.svg" alt="UNDULA logo" width="1440">
+</p>
+
 # UNDULA
 
 **UNbiased Differencing of Undersampled data via a Linear Algorithm**
