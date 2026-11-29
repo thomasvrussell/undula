@@ -81,7 +81,7 @@ cufinufft) is an optional extra, and astropy (installed with GalSim) and
 GalSim are imported lazily where used.
 """
 
-__version__ = "0.6.0"
+__version__ = "0.6.1"
 
 from ._banner import set_banner_enabled
 from .detection import DetectionResult, score_map, score_positions

@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.6.1 (2026-11-28)
+
+Examples only; the `undula` package is unchanged apart from `__version__`, and no numerical
+result or figure changes.
+
+- Parallel effective-PSF preparation with in-memory node deduplication across exposures in
+  `examples/undula_examples.py` (both the Roman WFI array route and the JWST Level-2 workflow
+  helper), and a CPU worker cap (`avail // 4`) that keeps parallel PSF-response builds from
+  oversubscribing FINUFFT's OpenMP threads on an 8-core machine.
+- `report()` and the four notebooks print `load & ePSF prep` separately from `PSF responses`
+  and `core`, matching the stage boundary of Figure 6 of Hu et al. (2026); the saved GPU
+  notebook outputs are re-run cleanly on 0.6.1.
+- `README.md` and `examples/README.md` report the core (`init + fit + whitening + photometry`)
+  and delivered-difference times alongside the uncached start-of-run setup.
+
 ## 0.6.0 (2026-11-28)
 
 **The paper's results.** The four demonstrations of Hu et al. (2026) were run on 2026-11-24;
