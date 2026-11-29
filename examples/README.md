@@ -29,7 +29,8 @@ Carlo variance map, the joint-fit leverage score, and the whitening check).
 - `BACKEND = "gpu"` runs the paper's 512 x 512 tile; the saved outputs come
   from such a run on one A100.
 - `BACKEND = "cpu"` runs a 128 x 128 tile with all the exposures, without a
-  GPU: 9 to 12 minutes per notebook and 4 to 6 GB of memory on 8 cores.
+  GPU (3 to 4 GB of memory on 8 cores; the core fit, whitening and photometry
+  take 45 to 90 s after the PSF-response setup at the start of each run).
 
 The notebooks call the fit, subtraction, whitening and photometry (Roman) or
 the Level-2 workflow (JWST) directly; they import `undula_examples.py` from
@@ -47,12 +48,13 @@ python examples/run_example.py roman_reference_only
 ```
 
 This runs the paper's Roman reference-only case, with all its exposures, on
-the CPU on a 128 x 128 tile: about six minutes on 8 cores, 6 GB of memory. It
-ends with
+the CPU on a 128 x 128 tile (~3 GB of memory; 47 s for the core fit, whitening
+and photometry after the ePSF and PSF-response setup at the start of each
+run). It ends with
 
 ```text
-roman_reference_only: tile 128 x 128, fit converged True, 360 s
-  stages:    load & PSF responses 300 s | core 61 s (init + fit 10 s, whitening 10 s, photometry 40 s)
+roman_reference_only: tile 128 x 128, fit converged True, 272 s
+  stages:    load & ePSF prep 25 s | PSF responses 200 s | core 47 s (init + fit 8 s, whitening 9 s, photometry 30 s)
   transient: 23.453 +- 0.033 AB mag (1508.855 +- 45.558 nJy), measured-flux S/N 33.12, retention 0.9461
   (not compared with the paper run: it used a 512 x 512 tile)
   injected:  23.416 AB mag (the simulation's input flux)
@@ -101,19 +103,27 @@ Eq. 155 S/N (injected flux over propagated uncertainty: 34.3 and 27.7). Figure
 and 23.42 ± 0.04 AB mag, bias −0.08 % and +0.04 %, S/N 34.3 and 27.7); the
 Roman notebooks compute both from the simulation's noise-free twin.
 
-Run times of `run_example.py` from a cold start (no cached PSF responses; both
-routes prebuild PSF responses on 8 worker threads, without the notebooks'
-optional Monte Carlo variance map or leverage ensemble), on an AMD EPYC 7763
-node with one A100 GPU (GPU column 2026-11-26, CPU column 2026-11-28). The CPU
-runs were confined to 8 cores; a machine with more free cores is faster,
-because each of the eight workers runs several threads.
+Core run times (`init + fit + whitening + photometry`; parenthetical times mark
+when the delivered whitened difference image is ready, before photometry),
+measured one task at a time on an AMD EPYC 7763 node with one A100 GPU
+(2026-11-28; compare Figure 6, panel b of the paper):
 
 | Case | GPU (one A100), 512 x 512 | CPU (8 cores), 128 x 128 |
 |---|---|---|
-| `roman_reference_only` | 4.1 min | 6.1 min, 6.0 GB |
-| `roman_joint` | 5.1 min | 6.7 min, 5.7 GB |
-| `jwst_reference_only` | 3.0 min | 4.8 min, 4.2 GB |
-| `jwst_joint` | 5.0 min | 6.6 min, 5.2 GB |
+| `roman_reference_only` | 62 s (diff. ready in 32 s) | 47 s (diff. ready in 17 s), 3.1 GB |
+| `roman_joint` | 82 s (diff. ready in 38 s) | 68 s (diff. ready in 25 s), 3.8 GB |
+| `jwst_reference_only` | 68 s (diff. ready in 36 s) | 49 s (diff. ready in 15 s), 2.9 GB |
+| `jwst_joint` | 98 s (diff. ready in 40 s) | 91 s (diff. ready in 28 s), 3.8 GB |
+
+In a pipeline or multi-fit session, compiled PSF responses are reused across
+fits and runs (Figure 6, panel a); because these standalone examples keep no
+persistent cache on disk, each fresh run builds them at the start (1.2 to 2.7
+min on the GPU on 8 worker threads; 1.7 to 4.0 min on 8 physical CPU cores on 2
+workers × 4 FINUFFT threads) and prepares effective PSFs from the raw STPSF
+grids (`load & ePSF prep`: 0.2 to 1.4 min). The notebooks additionally enable
+the optional 24-draw Monte Carlo variance map and 16-draw joint leverage
+diagnostics by default (Figure 6, panel c; turn off in `Settings` for a faster
+interactive run).
 
 The two JWST cases differ slightly from the paper only because their exposures
 are cutouts: UNDULA takes the sky Poisson and flat-field variance levels of an

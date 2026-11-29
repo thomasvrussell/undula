@@ -27,9 +27,11 @@ python -m pip install -e '.[fast,gpu]'
 python -c "import undula; print(undula.__version__)"
 ```
 
-Without a GPU, install `'.[fast]'`: the CPU route serves small problems; on
-real data it is far slower (a reference-only 512 × 512 field: about three
-minutes on one A100 GPU, 20 to 30 minutes on a 32-core CPU node).
+Without a GPU, install `'.[fast]'` for small tiles, tests and the CPU
+quickstart below. On one A100 GPU, a 512 × 512 scene fit, local whitening and
+covariance-aware photometry take 55–105 s once exposure responses are
+compiled, with the delivered difference image ready after 22–47 s (Sec. 9 of
+Hu et al. 2026).
 
 ## Examples
 
@@ -38,7 +40,7 @@ python examples/run_example.py roman_reference_only
 ```
 
 This quickstart runs the paper's Roman reference-only demonstration, with all
-its exposures, on a CPU on a 128 × 128 tile, in about six minutes on 8 cores.
+its exposures, on a CPU on a 128 × 128 tile (no GPU required; ~3 GB of memory).
 Four notebooks in `examples/` follow the paper's four demonstrations (Roman
 and JWST, reference-only and joint construction) step by step, drawing each
 case's UNDULA row from Figure 3 or Figure 5 along with full-field, whitening,

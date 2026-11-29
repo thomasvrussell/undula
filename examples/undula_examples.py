@@ -117,16 +117,45 @@ def _array_digest(arr):
     return h.hexdigest()
 
 
+def _available_cpus():
+    try:
+        return max(1, len(os.sched_getaffinity(0)))
+    except AttributeError:
+        return max(1, os.cpu_count() or 1)
+
+
+def _response_workers(gpu, n_jobs, cap=8):
+    """Worker count for parallel ``transfer.expansion(...)`` builds.
+
+    On GPU each node transform runs through cuFINUFFT while host threads assemble samples, so up
+    to ``cap`` threads run without oversubscription. On CPU each FINUFFT type-1 node call uses 4
+    OpenMP threads (``undula.nufft.type1_sum``), so ``avail // 4`` keeps active threads within
+    the CPUs available to this process (2 workers x 4 threads = 8 on an 8-core machine; 8 workers
+    x 4 = 32 on a server node).
+    """
+    n_jobs = max(1, int(n_jobs))
+    avail = _available_cpus()
+    limit = avail if gpu else max(1, avail // 4)
+    return max(1, min(int(cap), limit, n_jobs))
+
+
 class parallel_psf_workflow:
-    """Run UNDULA's Level-2 workflow with parallel PSF-response prebuilding, in-memory STPSF grid
+    """Run UNDULA's Level-2 workflow with parallel PSF-response prebuilding, in-memory STPSF node
     deduplication, and scoped Astropy warning suppression.
 
-    1. Deduplicates raw PSF-grid reads and ``prepare_stpsf_grid`` across exposures that share the
-       same detector/filter PSF file, and prebuilds all exposures' ``transfer.expansion(...)`` on
-       ``cfg.load_workers`` threads before the fit constructs ``ResponseOperator`` serially.
+    1. Deduplicates raw PSF-grid reads and per-node ``prepare_stpsf_overdist`` across exposures
+       that share the same detector/filter PSF file, and prebuilds all exposures'
+       ``transfer.expansion(...)`` on worker threads before the fit constructs
+       ``ResponseOperator`` serially.
     2. Temporarily disables Astropy's thread-unsafe ``sys.modules`` warnings logger and silences
        routine ``FITSFixedWarning`` / ``VerifyWarning`` / ``pysiaf`` PRD chatter inside the block.
     Changes run time only, never a number."""
+
+    _last_timings = None
+
+    def __init__(self):
+        self.prep_seconds = 0.0
+        self.response_seconds = 0.0
 
     def __enter__(self):
         import contextlib
@@ -151,6 +180,7 @@ class parallel_psf_workflow:
         from astropy.io.fits.verify import VerifyWarning
         from astropy.wcs import FITSFixedWarning
 
+        import undula.io as io_mod
         import undula.io.level2 as level2_mod
         import undula.io.stpsf as stpsf_mod
         import undula.workflow as wf_mod
@@ -175,16 +205,20 @@ class parallel_psf_workflow:
         if self._restore:
             log.disable_warnings_logging()
 
+        self.prep_seconds = 0.0
+        self.response_seconds = 0.0
+        parallel_psf_workflow._last_timings = None
         lock = RLock()
         raw_grids: dict = {}
-        prep_grids: dict = {}
+        prep_stamps: dict = {}
 
         orig_read = level2_mod.read_epsf_grid
         grid_mod = importlib.import_module(orig_read.__module__)
-        orig_prepare = stpsf_mod.prepare_stpsf_grid
+        orig_prepare = stpsf_mod.prepare_stpsf_overdist
+        orig_io_prepare = getattr(io_mod, "prepare_stpsf_overdist", None)
         orig_load_many = wf_mod._load_many
-        self._patched = (level2_mod, grid_mod, orig_read, stpsf_mod, orig_prepare,
-                         wf_mod, orig_load_many)
+        self._patched = (level2_mod, grid_mod, orig_read, stpsf_mod, io_mod,
+                         orig_prepare, orig_io_prepare, wf_mod, orig_load_many)
 
         def cached_read_grid(source, *, extname=None, oversample=None):
             if not isinstance(source, (str, Path)):
@@ -208,33 +242,42 @@ class parallel_psf_workflow:
                     raise
             return fut.result()
 
-        def cached_prepare_stpsf(stamps, grid_x, grid_y, header, *, aperture=None):
-            if aperture is not None:
-                return orig_prepare(stamps, grid_x, grid_y, header, aperture=aperture)
+        def cached_prepare_overdist(stamp, header, *, aperture=None, wcs_position_type=None,
+                                    gaussian_window_r50=None, Omega_geo=None):
+            if (
+                aperture is not None
+                or wcs_position_type is not None
+                or gaussian_window_r50 is not None
+                or Omega_geo is not None
+            ):
+                return orig_prepare(
+                    stamp, header, aperture=aperture, wcs_position_type=wcs_position_type,
+                    gaussian_window_r50=gaussian_window_r50, Omega_geo=Omega_geo,
+                )
             hdr_key = json.dumps(dict(header), sort_keys=True, separators=(",", ":"), default=str)
-            key = (_array_digest(np.asarray(stamps, float)),
-                   _array_digest(np.asarray(grid_x, float)),
-                   _array_digest(np.asarray(grid_y, float)), hdr_key)
+            key = (_array_digest(np.asarray(stamp, float)), hdr_key)
             with lock:
-                fut = prep_grids.get(key)
+                fut = prep_stamps.get(key)
                 owner = fut is None
                 if owner:
                     fut = Future()
-                    prep_grids[key] = fut
+                    prep_stamps[key] = fut
             if owner:
                 try:
-                    grid = orig_prepare(stamps, grid_x, grid_y, header)
-                    grid.stamps.setflags(write=False)
-                    fut.set_result(grid)
+                    prepared = orig_prepare(stamp, header)
+                    prepared.stamp.setflags(write=False)
+                    fut.set_result(prepared)
                 except BaseException as exc:
                     fut.set_exception(exc)
                     with lock:
-                        prep_grids.pop(key, None)
+                        prep_stamps.pop(key, None)
                     raise
             return fut.result()
 
         def load_many_and_prebuild(cfg, jobs):
+            t_p0 = time.perf_counter()
             loaded = orig_load_many(cfg, jobs)
+            self.prep_seconds += time.perf_counter() - t_p0
             modes = ModeSet(L=cfg.L, cutoff=cfg.cutoff)
             band_flat = modes.band.ravel()
             seen = set()
@@ -251,8 +294,10 @@ class parallel_psf_workflow:
                     ):
                         seen.add(id(tr))
                         build_jobs.append((tr, obj.geometry, exp_lock))
-            workers = wf_mod._load_workers(cfg, len(build_jobs))
-            if workers > 1 and build_jobs:
+            if build_jobs:
+                t_r0 = time.perf_counter()
+                cap = wf_mod._load_workers(cfg, len(build_jobs))
+                workers = _response_workers(bool(cfg.gpu), len(build_jobs), cap=cap)
                 xp = wf_mod._xp(cfg)
                 device = None if xp is np else xp.cuda.runtime.getDevice()
 
@@ -262,22 +307,32 @@ class parallel_psf_workflow:
                     with scope, exp_lock:
                         tr.expansion(modes.L, modes.freqs_flat, geom, band=band_flat)
 
-                with ThreadPoolExecutor(max_workers=workers) as pool:
-                    list(pool.map(build, build_jobs))
+                if workers > 1:
+                    with ThreadPoolExecutor(max_workers=workers) as pool:
+                        list(pool.map(build, build_jobs))
+                else:
+                    for item in build_jobs:
+                        build(item)
+                self.response_seconds += time.perf_counter() - t_r0
+            parallel_psf_workflow._last_timings = (self.prep_seconds, self.response_seconds)
             return loaded
 
         level2_mod.read_epsf_grid = cached_read_grid
         if getattr(grid_mod, "read_epsf_grid", None) is orig_read:
             grid_mod.read_epsf_grid = cached_read_grid
-        stpsf_mod.prepare_stpsf_grid = cached_prepare_stpsf
+        stpsf_mod.prepare_stpsf_overdist = cached_prepare_overdist
+        if orig_io_prepare is orig_prepare:
+            io_mod.prepare_stpsf_overdist = cached_prepare_overdist
         wf_mod._load_many = load_many_and_prebuild
         return self
 
     def __exit__(self, *exc):
-        (level2_mod, grid_mod, orig_read, stpsf_mod, orig_prepare,
-         wf_mod, orig_load_many) = self._patched
+        (level2_mod, grid_mod, orig_read, stpsf_mod, io_mod,
+         orig_prepare, orig_io_prepare, wf_mod, orig_load_many) = self._patched
         wf_mod._load_many = orig_load_many
-        stpsf_mod.prepare_stpsf_grid = orig_prepare
+        stpsf_mod.prepare_stpsf_overdist = orig_prepare
+        if orig_io_prepare is orig_prepare:
+            io_mod.prepare_stpsf_overdist = orig_io_prepare
         level2_mod.read_epsf_grid = orig_read
         grid_mod.read_epsf_grid = orig_read
         if self._restore:
@@ -286,11 +341,12 @@ class parallel_psf_workflow:
         return False
 
 
-def workflow_stage_seconds(summary):
-    """Per-stage wall-clock breakdown from ``summary['steps']``: ``load_responses`` (file reading,
-    placement, ePSF preparation and parallel response prebuilding), ``fit`` (GPU/CPU operator
-    initialization, CG scene fit and subtraction), ``whitening``, ``photometry``, ``core``
-    (``fit + whitening + photometry``, the warm-core scope of Paper Figure 6), plus optional
+def workflow_stage_seconds(summary, pw=None):
+    """Per-stage wall-clock breakdown from ``summary['steps']``: ``prep`` (file reading,
+    placement, WCS offset measurement and effective-PSF preparation, outside Paper Figure 6's
+    clock), ``responses`` (parallel PSF-response compilation), ``load_responses``
+    (``prep + responses``), ``fit`` (operator initialization, CG scene fit and subtraction),
+    ``whitening``, ``photometry``, ``core`` (``fit + whitening + photometry``), plus optional
     ``leverage`` and ``mc_map``."""
     steps = summary.get("steps") or {}
     cfg = summary.get("config") or {}
@@ -308,6 +364,15 @@ def workflow_stage_seconds(summary):
         photometry=phot_s,
         core=fit_s + whiten_s + phot_s,
     )
+    timings = (
+        (pw.prep_seconds, pw.response_seconds)
+        if pw is not None
+        else parallel_psf_workflow._last_timings
+    )
+    if timings is not None and 0.0 <= float(timings[1]) <= load_resp + 1.0:
+        resp_s = min(float(timings[1]), load_resp)
+        out["prep"] = max(0.0, load_resp - resp_s)
+        out["responses"] = resp_s
     if int(cfg.get("leverage_n_mc") or 0) > 0 and (steps.get("leverage") or {}).get("seconds"):
         out["leverage"] = sec("leverage")
     mc_raw = (steps.get("monte_carlo") or {}).get("seconds")
@@ -459,7 +524,7 @@ def run_workflow(bundle, config, gpu, size, out):
     from undula.workflow import run_joint, run_reference_only
     case = Case(Path(bundle).name, Path(bundle).parent)
     cfg, references, sciences, target = workflow_inputs(case, gpu, size, leverage=False)
-    with parallel_psf_workflow():
+    with parallel_psf_workflow() as pw:
         if config["construction"] == "joint":
             summary = run_joint(cfg, references, sciences, target, str(out))
         else:
@@ -469,7 +534,7 @@ def run_workflow(bundle, config, gpu, size, out):
                 retention=x0["zeta"], position_plane=summary["x0"]["plane"],
                 fit_converged=bool(summary["fit"]["converged"]), tile_size=cfg.L,
                 seconds=summary.get("total_seconds"),
-                stage_seconds=workflow_stage_seconds(summary))
+                stage_seconds=workflow_stage_seconds(summary, pw))
 
 
 # ------------------------------------------------------- the array route (Roman arrays)
@@ -479,6 +544,9 @@ class RomanArrays:
     a square box on its own grid, every PSF from the raw WFI grid through UNDULA's WFI recipe."""
 
     def __init__(self, bundle, config, gpu, size):
+        from threading import RLock
+
+        import galsim  # noqa: F401
         import numpy as np
 
         import undula
@@ -504,6 +572,10 @@ class RomanArrays:
                                    float(tile["pixel_scale"]), self.L, 0.0)
         self.modes = undula.ModeSet(L=self.L, cutoff=float(tile["cutoff"]))
         self.grids = {}
+        self._roman_nodes = {}
+        self._roman_lock = RLock()
+        self._transfer_lock = RLock()
+        self.response_seconds = 0.0
 
     def wcs(self, k):
         from astropy.io import fits
@@ -609,21 +681,99 @@ class RomanArrays:
 
     def grid(self, name):
         from undula.io.level2 import read_epsf_grid
-        if name not in self.grids:
-            self.grids[name] = read_epsf_grid(str(self.bundle / name))
-        return self.grids[name]
+        with self._roman_lock:
+            if name not in self.grids:
+                g = read_epsf_grid(str(self.bundle / name))
+                g.stamps.setflags(write=False)
+                self.grids[name] = g
+            return self.grids[name]
+
+    def _prepare_roman_grid_cached(self, stamps, grid_x, grid_y, header, *,
+                                   diffusion=None, coupling=None):
+        from concurrent.futures import Future, ThreadPoolExecutor
+
+        import undula.io.stpsf_roman as stpsf_roman_mod
+        from undula.io.stpsf_roman import _NODE_ONLY_KEYS
+        np = self.np
+        orig_grid = (getattr(self, "_orig_roman_grid", None)
+                     or stpsf_roman_mod.prepare_stpsf_roman_grid)
+        orig_node = stpsf_roman_mod.prepare_stpsf_roman
+        a = np.asarray(stamps, float)
+        gx, gy = np.asarray(grid_x, float), np.asarray(grid_y, float)
+        if coupling is not None or a.ndim != 4 or a.shape[:2] != (len(gy), len(gx)):
+            return orig_grid(stamps, grid_x, grid_y, header, diffusion=diffusion, coupling=coupling)
+        shared = {k: v for k, v in dict(header).items() if str(k).upper() not in _NODE_ONLY_KEYS}
+        shared_key = json.dumps(shared, sort_keys=True, separators=(",", ":"), default=str)
+        diff_key = json.dumps(diffusion, sort_keys=True, separators=(",", ":"), default=str)
+        futs = {}
+        todo = []
+        for iy, y in enumerate(gy):
+            for ix, x in enumerate(gx):
+                key = (_array_digest(a[iy, ix]), float(x), float(y), shared_key, diff_key)
+                with self._roman_lock:
+                    fut = self._roman_nodes.get(key)
+                    owner = fut is None
+                    if owner:
+                        fut = Future()
+                        self._roman_nodes[key] = fut
+                futs[float(x), float(y)] = fut
+                if owner:
+                    hd = dict(shared)
+                    hd.update(DET_X=float(x), DET_Y=float(y), EXTNAME="OVERSAMP")
+                    todo.append((key, fut, a[iy, ix], hd))
+
+        def run_one(item):
+            key, fut, st, hd = item
+            try:
+                prep = orig_node(st, hd, diffusion=diffusion, coupling=None)
+                prep.stamp.setflags(write=False)
+                fut.set_result(prep)
+            except BaseException as exc:
+                fut.set_exception(exc)
+                with self._roman_lock:
+                    self._roman_nodes.pop(key, None)
+                raise
+
+        if len(todo) > 1:
+            workers = min(8, _available_cpus(), len(todo))
+            with ThreadPoolExecutor(max_workers=workers) as pool:
+                list(pool.map(run_one, todo))
+        elif len(todo) == 1:
+            run_one(todo[0])
+
+        def lookup_node(st, hd, *, diffusion=None, coupling=None, **kw):
+            fut = None if kw or coupling is not None else futs.get((float(hd["DET_X"]),
+                                                                    float(hd["DET_Y"])))
+            if fut is not None:
+                return fut.result()
+            return orig_node(st, hd, diffusion=diffusion, coupling=coupling, **kw)
+
+        stpsf_roman_mod.prepare_stpsf_roman = lookup_node
+        try:
+            return orig_grid(stamps, grid_x, grid_y, header, diffusion=diffusion, coupling=coupling)
+        finally:
+            stpsf_roman_mod.prepare_stpsf_roman = orig_node
 
     def transfer(self, k, name, geometry, sub=None):
+        import undula.io.stpsf_roman as stpsf_roman_mod
         from undula.io.level2 import epsf_transfer_from_grid
         psf = self.config["psf"]
         ox, oy = (float(v) for v in self.det_offset[self.row[k]])
         if sub is not None:
             ox, oy = ox + sub[0], oy + sub[1]
-        tr, _ = epsf_transfer_from_grid(
-            self.grid(name), geometry, charge_diffusion=psf["charge_diffusion"],
-            detector_offset=(ox, oy), extrapolation="nearest",
-            source_field_bounds=psf["source_field_bounds"], rank=int(psf["rank"]),
-            tol=float(psf["tol"]), build_grid=int(psf["build_grid"]))
+        with self._transfer_lock:
+            orig = stpsf_roman_mod.prepare_stpsf_roman_grid
+            self._orig_roman_grid = orig
+            stpsf_roman_mod.prepare_stpsf_roman_grid = self._prepare_roman_grid_cached
+            try:
+                tr, _ = epsf_transfer_from_grid(
+                    self.grid(name), geometry, charge_diffusion=psf["charge_diffusion"],
+                    detector_offset=(ox, oy), extrapolation="nearest",
+                    source_field_bounds=psf["source_field_bounds"], rank=int(psf["rank"]),
+                    tol=float(psf["tol"]), build_grid=int(psf["build_grid"]))
+            finally:
+                stpsf_roman_mod.prepare_stpsf_roman_grid = orig
+                self._orig_roman_grid = None
         tr.nufft_device = "gpu" if self.gpu else "cpu"
         return tr
 
@@ -701,7 +851,7 @@ class RomanArrays:
             physical_noise=self._noise(k, self.physical_variances[i].ravel()[idx], m))
 
 
-def prebuild_responses(A, exposures, xp, workers=8):
+def prebuild_responses(A, exposures, xp, workers=None):
     """Build every exposure's PSF responses on worker threads before the fit asks for them, as
     the paper's Roman pipeline does; each response is kept by its transfer, so the fit reuses it.
     One lock per exposure: its static and transient families share one WCS, whose evaluation is
@@ -709,6 +859,7 @@ def prebuild_responses(A, exposures, xp, workers=8):
     from concurrent.futures import ThreadPoolExecutor
     from contextlib import nullcontext
     from threading import RLock
+    t0 = time.perf_counter()
     device = None if xp is A.np else xp.cuda.runtime.getDevice()
     jobs = []
     for exposure in exposures:
@@ -725,8 +876,17 @@ def prebuild_responses(A, exposures, xp, workers=8):
             transfer.expansion(A.modes.L, A.modes.freqs_flat, geometry,
                                band=A.modes.band.ravel())
 
-    with ThreadPoolExecutor(max_workers=workers) as pool:
-        list(pool.map(build, jobs))
+    n_workers = (_response_workers(device is not None, len(jobs), cap=8)
+                 if workers is None else max(1, int(workers)))
+    if n_workers > 1 and jobs:
+        with ThreadPoolExecutor(max_workers=n_workers) as pool:
+            list(pool.map(build, jobs))
+    else:
+        for job in jobs:
+            build(job)
+    dt = time.perf_counter() - t0
+    A.response_seconds = dt
+    return dt
 
 
 def run_arrays(bundle, config, gpu, size, out):
@@ -754,11 +914,14 @@ def run_arrays(bundle, config, gpu, size, out):
     else:
         sciences = []
         science = A.science(target)
+    t_prep = time.time() - t0
     print(f"  {len(references)} references and {max(len(sciences), 1)} science exposures "
-          f"placed [{time.time() - t0:.0f} s]", flush=True)
+          f"placed, ePSFs prepared [{t_prep:.0f} s]", flush=True)
+    t_r0 = time.time()
     prebuild_responses(A, references + (sciences or [science]), xp)
+    t_resp_only = time.time() - t_r0
     t_resp = time.time() - t0
-    print(f"  PSF responses built [{t_resp:.0f} s]", flush=True)
+    print(f"  PSF responses built [{t_resp_only:.0f} s]", flush=True)
     t_fit = time.time()
     if config["construction"] == "joint":
         model = undula.fit_joint(A.modes, references, sciences, position, fit_config, xp=xp)
@@ -793,8 +956,9 @@ def run_arrays(bundle, config, gpu, size, out):
     flux_mjy = float(weight @ delivered)                 # images in MJy/sr: the flux is in MJy
     sigma_mjy = float(np.sqrt(variance))
     write_array_products(out, A, diff, valid, native, delivered, weight, target)
-    stage_sec = dict(load_responses=t_resp, fit=fit_sec, whitening=whiten_sec,
-                     photometry=phot_sec, core=fit_sec + whiten_sec + phot_sec)
+    stage_sec = dict(prep=t_prep, responses=t_resp_only, load_responses=t_resp,
+                     fit=fit_sec, whitening=whiten_sec, photometry=phot_sec,
+                     core=fit_sec + whiten_sec + phot_sec)
     return dict(flux_jy=flux_mjy * 1e6, flux_error_jy=sigma_mjy * 1e6, snr=flux_mjy / sigma_mjy,
                 retention=float(retention), position_plane=position.tolist(),
                 fit_converged=bool(model.fit_converged), tile_size=A.L,
@@ -1695,11 +1859,17 @@ def report(case, result, expected, compare):
              f"{result['fit_converged']}, {result['seconds']:.0f} s"]
     st = result.get("stage_seconds")
     if st:
-        parts = [
-            f"load & PSF responses {st['load_responses']:.0f} s",
+        if st.get("prep") is not None and st.get("responses") is not None:
+            parts = [
+                f"load & ePSF prep {st['prep']:.0f} s",
+                f"PSF responses {st['responses']:.0f} s",
+            ]
+        else:
+            parts = [f"load & PSF responses {st['load_responses']:.0f} s"]
+        parts.append(
             f"core {st['core']:.0f} s (init + fit {st['fit']:.0f} s, "
-            f"whitening {st['whitening']:.0f} s, photometry {st['photometry']:.0f} s)",
-        ]
+            f"whitening {st['whitening']:.0f} s, photometry {st['photometry']:.0f} s)"
+        )
         if st.get("leverage") is not None:
             parts.append(f"leverage {st['leverage']:.0f} s")
         if st.get("mc_map") is not None:
