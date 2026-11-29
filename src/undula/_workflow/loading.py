@@ -71,7 +71,8 @@ def _load(cfg: WorkflowConfig, spec: ExposureSpec, tile, cutout, kind):
     """Level-2 product -> placed arrays + the exposure object + info."""
     from ..io import level2 as l2
 
-    exp = l2.read_level2(spec.path)
+    exp = l2.read_level2(spec.path, bunit=cfg.bunit)
+    l2.check_exposure_bunit(exp, cfg.bunit)
     mask = l2.valid_mask(exp, dq_flags=cfg.dq_flags, extra=spec.extra_mask)
     noise_info = {"domain": "full valid native image before cutout"}
     var_si, vp, ok = l2.noise_split(exp, mask, policy=cfg.noise_policy, info=noise_info)

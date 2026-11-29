@@ -187,8 +187,10 @@ def _flux_unit(cfg):
     image in MJy/sr.  UNDULA takes surface-brightness images only; a
     flat-fielded count-rate image is converted first with
     `undula.io.count_rate_to_surface_brightness`."""
+    from ..io._level2.products import _is_mjy_per_sr
+
     unit = str(cfg.bunit).strip()
-    return "MJy" if unit.upper().replace(" ", "") == "MJY/SR" else f"({unit}) sr"
+    return "MJy" if _is_mjy_per_sr(unit) else f"({unit}) sr"
 
 
 def _flux_conversion(cfg):
@@ -199,8 +201,9 @@ def _flux_conversion(cfg):
     (`io.level2.flux_to_jy`).  For any other unit the
     photometry rows report ``flux`` and ``fluxerr`` in ``flux_unit`` and leave
     ``flux_jy``, ``fluxerr_jy`` and ``mag`` empty.  Returns (convertible, note)."""
-    unit = str(cfg.bunit).upper().replace(" ", "")
-    if unit == "MJY/SR":
+    from ..io._level2.products import _is_mjy_per_sr
+
+    if _is_mjy_per_sr(str(cfg.bunit)):
         return True, None
     return False, (f"no conversion to Jy is defined for the image unit {cfg.bunit!r}; "
                    "flux and fluxerr are in image units times steradian (flux_unit)")

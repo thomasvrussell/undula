@@ -44,6 +44,7 @@ from ._level2.exposure import (  # noqa: F401
     NOISE_POLICIES,
     Level2Exposure,
     _load_mask,
+    check_exposure_bunit,
     mask_from_dq,
     noise_split,
     read_level2,
@@ -61,11 +62,13 @@ from ._level2.placement import (  # noqa: F401
     tile_from_exposure,
 )
 from ._level2.products import (  # noqa: F401
+    _is_mjy_per_sr,
     _json_default,
     ab_mag,
     flux_to_jy,
     plane_unit_sr,
     read_products,
+    validate_surface_brightness_unit,
     write_products,
     write_summary_text,
 )

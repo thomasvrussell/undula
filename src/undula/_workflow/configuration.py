@@ -515,6 +515,9 @@ class WorkflowConfig:
     # joint construction (the triplet only)
 
     def __post_init__(self):
+        from ..io._level2.products import validate_surface_brightness_unit
+
+        validate_surface_brightness_unit(self.bunit, what="WorkflowConfig.bunit")
         self._resolve_mode()
         self._resolve_products()
         self._resolve_tolerances()

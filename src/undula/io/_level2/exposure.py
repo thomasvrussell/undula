@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import logging
 import os
+import re
 from dataclasses import dataclass, field
 
 import numpy as np
@@ -108,6 +109,7 @@ def read_level2(
     ),
     *,
     wcs_position_type=None,
+    bunit: str | None = None,
 ) -> Level2Exposure:
     """Read a level-2 product.  Missing optional extensions become None.
 
@@ -168,6 +170,20 @@ def read_level2(
         meta.update({k: hs.get(k, hp.get(k)) for k in
                      ("PIXAR_SR", "PIXAR_A2", "PHOTMJSR", "S_PHOTOM",
                       "R_AREA", "R_PHOTOM", "CRDS_CTX")})
+        ext_bunits = {
+            "SCI": hs.get("BUNIT", hp.get("BUNIT")),
+            "ERR": h[err].header.get("BUNIT") if err is not None and err in names else None,
+        }
+        for vkey, vname in (
+            ("VAR_RNOISE", var_rnoise),
+            ("VAR_POISSON", var_poisson),
+            ("VAR_FLAT", var_flat),
+        ):
+            ext_bunits[vkey] = (
+                h[vname].header.get("BUNIT") if vname is not None and vname in names else None
+            )
+        meta["extension_bunits"] = ext_bunits
+        _validate_extension_bunits(path, ext_bunits, expected_bunit=bunit)
         return Level2Exposure(
             path,
             S,
@@ -185,6 +201,81 @@ def read_level2(
             wcs_position_type,
             get("AREA"),
         )
+
+
+def _validate_extension_bunits(path, ext_bunits: dict, *, expected_bunit: str | None = None):
+    """Verify SCI, ERR and variance extension BUNIT cards with case-sensitive SI prefixes."""
+    from astropy import units as u
+
+    from .products import _COUNT_UNIT_RE, _count_unit_error, validate_surface_brightness_unit
+
+    expected_unit = None
+    if expected_bunit is not None:
+        expected_unit = validate_surface_brightness_unit(expected_bunit, what="bunit")
+    sci_raw = ext_bunits.get("SCI")
+    sci_text = str(sci_raw).strip() if sci_raw is not None else ""
+    if expected_unit is not None and not sci_text:
+        raise ValueError(
+            f"{path}: SCI header has no BUNIT card; expected {expected_bunit!r}"
+        )
+    sci_unit = (
+        validate_surface_brightness_unit(sci_text, what=f"{path} SCI BUNIT")
+        if sci_text
+        else None
+    )
+    if expected_unit is not None and sci_unit != expected_unit:
+        raise ValueError(
+            f"{path}: SCI BUNIT {sci_raw!r} does not match declared bunit {expected_bunit!r}"
+        )
+    ref_unit = expected_unit if expected_unit is not None else sci_unit
+    ref_label = expected_bunit if expected_bunit is not None else sci_raw
+
+    err_raw = ext_bunits.get("ERR")
+    err_text = str(err_raw).strip() if err_raw is not None else ""
+    if err_text:
+        err_unit = validate_surface_brightness_unit(err_text, what=f"{path} ERR BUNIT")
+        if ref_unit is not None and err_unit != ref_unit:
+            raise ValueError(
+                f"{path}: ERR BUNIT {err_raw!r} does not match surface-brightness unit "
+                f"{ref_label!r}"
+            )
+
+    squared_re = re.compile(r"^\(\s*(.+?)\s*\)\s*(?:\*\*|\^)\s*2$")
+    for vname in ("VAR_RNOISE", "VAR_POISSON", "VAR_FLAT"):
+        vraw = ext_bunits.get(vname)
+        vtext = str(vraw).strip() if vraw is not None else ""
+        if not vtext:
+            continue
+        if _COUNT_UNIT_RE.search(vtext):
+            raise _count_unit_error(f"{path} {vname} BUNIT", vraw)
+        m = squared_re.match(vtext)
+        if m is not None:
+            inner = validate_surface_brightness_unit(
+                m.group(1), what=f"{path} {vname} BUNIT"
+            )
+            vunit = inner**2
+        else:
+            try:
+                vunit = u.Unit(vtext)
+            except (ValueError, TypeError) as exc:
+                raise ValueError(
+                    f"{path} {vname} BUNIT: unrecognized unit {vraw!r}"
+                ) from exc
+        if ref_unit is not None and vunit != (ref_unit**2):
+            raise ValueError(
+                f"{path}: {vname} BUNIT {vraw!r} does not match squared surface-brightness "
+                f"unit ({ref_label!r})**2"
+            )
+
+
+def check_exposure_bunit(exp: Level2Exposure, bunit: str) -> None:
+    """Verify a loaded `Level2Exposure` against a run's declared surface-brightness unit."""
+    ext_bunits = dict((exp.meta or {}).get("extension_bunits") or {})
+    if "SCI" not in ext_bunits:
+        hs = getattr(exp, "header_sci", None) or {}
+        hp = getattr(exp, "header_primary", None) or {}
+        ext_bunits["SCI"] = hs.get("BUNIT", hp.get("BUNIT", (exp.meta or {}).get("BUNIT")))
+    _validate_extension_bunits(exp.path, ext_bunits, expected_bunit=bunit)
 
 
 def mask_from_dq(dq, flags=("DO_NOT_USE", "OUTLIER"), bits=None) -> np.ndarray:

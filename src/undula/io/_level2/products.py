@@ -22,12 +22,86 @@ from __future__ import annotations
 import json
 import logging
 import os
+import re
 
 import numpy as np
 
 from ..adapters import TileDefinition
 
 logger = logging.getLogger("undula.io.level2")
+
+_COUNT_UNIT_RE = re.compile(
+    r"(?:^|[^A-Za-z])(counts?|cts?|dn|adu|electrons?|e-|photons?|ph)(?:$|[^A-Za-z0-9])",
+    re.IGNORECASE,
+)
+_MJY_PER_SR_RE = re.compile(r"MJy\s*(?:/\s*sr|\s+sr(?:\*\*-1|\^-1|-1))")
+
+
+def _is_mjy_per_sr(bunit) -> bool:
+    """Case-sensitive test for surface brightness in ``MJy/sr`` (`10^6 Jy/sr`)."""
+    if not isinstance(bunit, str):
+        return False
+    text = bunit.strip()
+    if not text:
+        return False
+    try:
+        from astropy import units as u
+    except ImportError:
+        return bool(_MJY_PER_SR_RE.fullmatch(text))
+    try:
+        unit = u.Unit(text)
+    except (ValueError, TypeError):
+        return False
+    return bool(unit == (u.MJy / u.sr))
+
+
+def _count_unit_error(what: str, bunit) -> ValueError:
+    return ValueError(
+        f"{what}: {bunit!r} is a count or count-rate unit; UNDULA takes calibrated "
+        "surface-brightness images only (convert count-rate products first with "
+        "undula.io.count_rate_to_surface_brightness)"
+    )
+
+
+def validate_surface_brightness_unit(bunit, *, what: str = "bunit"):
+    """Parse ``bunit`` with case-sensitive SI prefixes and verify surface brightness."""
+    if not isinstance(bunit, str) or not bunit.strip():
+        raise ValueError(
+            f"{what}: expected a nonempty surface-brightness unit string, got {bunit!r}"
+        )
+    text = bunit.strip()
+    if _COUNT_UNIT_RE.search(text):
+        raise _count_unit_error(what, bunit)
+    try:
+        from astropy import units as u
+    except ImportError:
+        if "/" not in text and "sr" not in text and "beam" not in text and "arcsec" not in text:
+            raise ValueError(
+                f"{what}: {bunit!r} is not a surface-brightness unit (expected flux or "
+                "intensity per solid angle, e.g. 'MJy/sr')"
+            )
+        return text
+    try:
+        unit = u.Unit(text)
+    except (ValueError, TypeError) as exc:
+        raise ValueError(f"{what}: unrecognized physical unit {bunit!r}") from exc
+    dec = unit.decompose()
+    count_bases = {
+        base
+        for name in ("DN", "adu", "ct", "pix", "ph", "electron")
+        if (base := getattr(u, name, None)) is not None
+    }
+    if set(dec.bases) & count_bases:
+        raise _count_unit_error(what, bunit)
+    powers = dict(zip(dec.bases, dec.powers))
+    has_solid_angle = powers.get(u.rad) == -2 or powers.get(getattr(u, "beam", None)) == -1
+    if not has_solid_angle or len(powers) < 2:
+        raise ValueError(
+            f"{what}: {bunit!r} is not a surface-brightness unit (expected flux or "
+            "intensity per solid angle, e.g. 'MJy/sr'; convert count-rate images first "
+            "with undula.io.count_rate_to_surface_brightness)"
+        )
+    return unit
 
 
 def plane_unit_sr(tile: TileDefinition) -> float:
@@ -38,7 +112,7 @@ def plane_unit_sr(tile: TileDefinition) -> float:
 def flux_to_jy(flux, bunit="MJy/sr") -> float:
     """A fitted point-source flux density (image units x steradian: MJy for
     JWST products in MJy/sr) -> Jy."""
-    if bunit.upper().replace(" ", "") != "MJY/SR":
+    if not _is_mjy_per_sr(bunit):
         raise ValueError(f"unit conversion implemented for MJy/sr only, got {bunit!r}")
     return float(flux) * 1e6
 

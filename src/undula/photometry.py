@@ -298,6 +298,42 @@ def _refuse_scene_only(diff, where, what="the transient flux is not measurable")
         raise ValueError(f"{where}: {what}: {note}")
 
 
+_JOINT_POSITION_ATOL = 1e-12
+
+
+def _require_protected_joint_position(diff, positions, where: str, *, single: bool = False):
+    """Refuse off-position calibrated photometry on a joint-fit member exposure."""
+    member = _weighted_science_exposure(diff)
+    if member is None:
+        return
+    protected = getattr(diff, "x_adopted", None)
+    if protected is None:
+        protected = getattr(member, "x_adopted", None)
+    if protected is None:
+        return
+    prot = np.asarray(protected, float).ravel()
+    arr = np.asarray(positions, float)
+    if single:
+        if arr.shape != (2,) or not np.all(np.isfinite(arr)):
+            raise ValueError(f"{where}: x_adopted must be a finite (x, y) plane coordinate")
+        pts = arr[None, :]
+    else:
+        if arr.ndim != 2 or arr.shape[1] != 2 or not np.all(np.isfinite(arr)):
+            raise ValueError(
+                f"{where}: positions must be finite shared-plane coordinates with shape (N, 2)"
+            )
+        pts = arr
+    for p in pts:
+        if float(np.linalg.norm(p - prot)) > _JOINT_POSITION_ATOL:
+            raise ValueError(
+                f"{where}: joint fit protects only the adopted position "
+                f"({float(prot[0])}, {float(prot[1])}); got ({float(p[0])}, {float(p[1])}). "
+                "Calibrating flux away from the protected position omits static-scene "
+                "absorption; run a fit protecting the candidate position before "
+                "measuring its flux"
+            )
+
+
 def _reference_exposures(model) -> list:
     """The reference exposures of the static-scene fit."""
     return list(getattr(model, "reference_exposures", None) or ())
@@ -1547,6 +1583,7 @@ def support_weight(diff: DifferenceResult, x_adopted, covariance, transform=None
       \bigl[(\mathscr T^\bullet_\oslash)_{pc}\bigr]^*(Z^\bullet_\oslash)^p{}_{c'}
     """
     _refuse_scene_only(diff, "support_weight")
+    _require_protected_joint_position(diff, x_adopted, "support_weight", single=True)
     xp = diff.model.xp
     ny, nx = diff.shape
     n = ny * nx
@@ -1863,6 +1900,7 @@ def physical_retention(diff: DifferenceResult, x_adopted, omega, transform=None,
     if (variance is None) != (variance_info is None):
         raise ValueError("variance and variance_info must be supplied together")
     _refuse_scene_only(diff, "physical_retention")
+    _require_protected_joint_position(diff, x_adopted, "physical_retention", single=True)
     transform = _resolve_transform(transform, "physical_retention", _science_valid(diff))
     tol = _default_tol(diff.model, tol)
     # invalid solver controls are the caller's error: raised here, so that the
@@ -2194,6 +2232,7 @@ def transformed_weight(diff: DifferenceResult, x_adopted, transform,
     """
     route = _covariance_word(covariance, where="transformed_weight")
     _refuse_scene_only(diff, "transformed_weight")
+    _require_protected_joint_position(diff, x_adopted, "transformed_weight", single=True)
     model = diff.model
     tol = _default_tol(model, tol)
     nested = _nested_tol(model, tol)
@@ -2435,6 +2474,7 @@ def measure_flux(diff: DifferenceResult, positions=None, tol=None,
     if weight not in ("optimal", "template"):
         raise ValueError(f"weight {weight!r} not in ('optimal', 'template')")
     pos = _positions(diff, positions)
+    _require_protected_joint_position(diff, pos, "measure_flux", single=False)
     tol = _default_tol(diff.model, tol)
     return _photometry(diff, pos, covariance=route, weight=weight, transform=transform,
                        tol=tol, maxiter=maxiter, where=f"measure_flux(covariance={route!r})")
