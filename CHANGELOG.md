@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.6.2 (2026-11-28)
+
+Input-unit and joint-photometry boundary guards; the paper's four demonstrations and numerical
+results are unchanged.
+
+- Surface-brightness units (`flux_to_jy`, `WorkflowConfig.bunit`, and workflow photometry unit
+  conversion) are parsed with case-sensitive SI prefixes so `mJy/sr` is never treated as `MJy/sr`,
+  and `read_level2` / `workflow` check each exposure's `SCI`, `ERR` and `VAR_*` FITS `BUNIT`
+  headers against the declared surface-brightness unit before fitting.
+- Public calibrated photometry and retention routines (`measure_flux`, `support_weight`,
+  `physical_retention`, `transformed_weight`) refuse off-position requests on a joint-fit member
+  exposure, requiring a fit that protects the candidate position before quoting its flux.
+
 ## 0.6.1 (2026-11-28)
 
 Examples only; the `undula` package is unchanged apart from `__version__`, and no numerical
