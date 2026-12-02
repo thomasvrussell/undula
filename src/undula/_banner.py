@@ -51,7 +51,8 @@ def _show_banner_once():
                     banner.encode(encoding)
                 except UnicodeEncodeError:
                     banner = banner.replace("█", "#")
-            print(banner.rstrip("\n"), file=sys.stderr, flush=True)
+            # one empty line after the banner, before the run's first message
+            print(banner.rstrip("\n") + "\n", file=sys.stderr, flush=True)
         except (OSError, ValueError):
             # Cosmetic output must not abort a scientific run if its stream is unavailable.
             return

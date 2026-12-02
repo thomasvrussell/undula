@@ -1,6 +1,6 @@
-r"""UNDULA: scene-blind unbiased difference imaging on native detector pixels.
+r"""UNDULA: scene-blind bias-controlled difference imaging on native detector pixels.
 
-UNDULA implements the estimator of Hu et al. (2026), "Unbiased Difference
+UNDULA implements the estimator of Hu et al. (2026), "Bias-Controlled Difference
 Imaging for Undersampled Space-Based Observations": a static scene,
 represented by a finite set of Fourier modes on a shared tangent plane,
 is fitted by generalized least squares through each exposure's own WCS
@@ -81,7 +81,7 @@ cufinufft) is an optional extra, and astropy (installed with GalSim) and
 GalSim are imported lazily where used.
 """
 
-__version__ = "0.6.2"
+__version__ = "0.7.0"
 
 from ._banner import set_banner_enabled
 from .detection import DetectionResult, score_map, score_positions

@@ -4,7 +4,7 @@
 
 # UNDULA
 
-**UNbiased Differencing of Undersampled data via a Linear Algorithm**
+**Undersampled Native-pixel Differencing Using a Linear Algorithm**
 
 UNDULA models the static sky in Fourier modes and fits each exposure through its
 own WCS and effective PSF. It implements both the **reference-only construction**
@@ -40,7 +40,7 @@ python examples/run_example.py roman_reference_only
 ```
 
 This quickstart runs the paper's Roman reference-only demonstration, with all
-its exposures, on a CPU on a 128 × 128 tile (no GPU required; ~3 GB of memory).
+its exposures, on a CPU on a 128 × 128 tile (no GPU required; ~6 GB of memory).
 Four notebooks in `examples/` follow the paper's four demonstrations (Roman
 and JWST, reference-only and joint construction) step by step, drawing each
 case's UNDULA row from Figure 3 or Figure 5 along with full-field, whitening,
@@ -50,7 +50,7 @@ and Monte Carlo diagnostics, on a CPU or at full size on a GPU; see
 ## Author, citation and license
 
 UNDULA is developed by **Lei Hu**. If you use it, cite Hu et al. (2026),
-*Unbiased Difference Imaging for Undersampled Space-Based Observations*
+*Bias-Controlled Difference Imaging for Undersampled Space-Based Observations*
 (in preparation). See [CITATION.cff](CITATION.cff) for citation metadata.
 
 Copyright © 2026 Lei Hu. Licensed under the

@@ -1,5 +1,39 @@
 # Changelog
 
+## 0.7.0 (2026-12-02)
+
+The method is now called bias-controlled difference imaging, and UNDULA stands for "Undersampled
+Native-pixel Differencing Using a Linear Algorithm" (it was "UNbiased Differencing of Undersampled
+data via a Linear Algorithm"). The paper's four demonstrations and numerical results are unchanged.
+
+- Names. The regularized fit that UNDULA computes is not unbiased: its bias is controlled by the
+  ridge and the refinement count (Secs. 3.6 and 4.5 of Hu et al. 2026). The package docstring,
+  README and citation metadata now say "bias-controlled", and the banner and package metadata
+  carry the new expansion. "Unbiased" stays where a statement is exact: the exact solution choice
+  and its existence condition (Sec. 3.1). No function, option or record key changes.
+- The startup banner is followed by one empty line, so the run's first message no longer starts
+  directly under its closing bar.
+- The host transforms of the PSF transport (`undula.nufft.type1_sum` with `device="cpu"`) run on
+  one FINUFFT thread, as every other host transform already did, instead of four. The call no
+  longer overrides `OMP_NUM_THREADS` (FINUFFT warned on every build node when that was 1) and no
+  longer puts four threads on each worker thread of a caller that builds several exposures at
+  once. The transform now returns the same bits on every call and agrees with 0.6.2 to rounding
+  (6e-16 of its largest value); CPU products therefore equal those of 0.6.2 to rounding. A fit
+  builds its exposures' PSF responses one after another, so on a CPU that build is now about 1.5
+  times slower than with 0.6.2; built on worker threads first, as the examples do, it is faster
+  than before. Transfers set to the GPU transform (`nufft_device="gpu"`, as the Level-2 workflow
+  and the examples set them on a GPU) do not use this call and are unchanged.
+- Examples (`examples/undula_examples.py`): on a CPU the PSF responses are built by one worker per
+  core, up to eight (it was a quarter of the cores, set for four FINUFFT threads per call), and
+  `setup_environment` sets `UNDULA_CPU_THREADS=8` and `OMP_NUM_THREADS=1` where they are unset (it
+  set `OMP_NUM_THREADS=8`), so that no OpenMP library starts threads of its own inside the worker
+  threads. On 8 cores the PSF responses take 1.1 to 3.0 min (1.7 to 4.0 with 0.6.2) and the peak
+  memory is 4.2 to 6.0 GB (2.9 to 3.8); the products do not change.
+- STPSF 2.3.1 is a checked version for both recipes (`undula.io.STPSF_CHECKED_VERSIONS`). Its
+  NIRCam stamps are those of 2.3.0. Its WFI stamps keep every convention the recipe reads but hold
+  a different PSF, because STPSF changed how it builds the WFI wavefront; simulated images and
+  the kernels that difference them must come from one STPSF version (`check_stpsf_version`).
+
 ## 0.6.2 (2026-11-28)
 
 Input-unit and joint-photometry boundary guards; the paper's four demonstrations and numerical

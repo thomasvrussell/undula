@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "undula"
-description = "UNDULA: UNbiased Differencing of Undersampled data via a Linear Algorithm"
+description = "UNDULA: Undersampled Native-pixel Differencing Using a Linear Algorithm"
 readme = "README.md"
 license = { text = "BSD-3-Clause" }
 authors = [

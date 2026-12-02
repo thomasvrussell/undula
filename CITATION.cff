@@ -1,5 +1,5 @@
 cff-version: 1.2.0
-title: "UNDULA: UNbiased Differencing of Undersampled data via a Linear Algorithm"
+title: "UNDULA: Undersampled Native-pixel Differencing Using a Linear Algorithm"
 message: "If you use this software, please cite the paper below."
 type: software
 authors:
@@ -7,12 +7,12 @@ authors:
     given-names: Lei
     email: astroleihu@gmail.com
 license: BSD-3-Clause
-version: 0.6.2
-date-released: 2026-11-28
+version: 0.7.0
+date-released: 2026-12-02
 repository-code: "https://github.com/thomasvrussell/undula"
 preferred-citation:
   type: article
-  title: "Unbiased Difference Imaging for Undersampled Space-Based Observations"
+  title: "Bias-Controlled Difference Imaging for Undersampled Space-Based Observations"
   authors:
     - family-names: Hu
       given-names: Lei
