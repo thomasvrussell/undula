@@ -65,12 +65,17 @@ class Case:
 
 
 def setup_environment(case):
-    """Process settings the paper runs used, set before UNDULA is imported: one BLAS thread (UNDULA
-    warns about threaded OpenBLAS), eight OpenMP threads for CPU NUFFT node evaluations, and at most
-    two concurrent GPU transforms (keeping GPU NUFFT plans within a 40 GB card, as in the paper).
-    None of them changes a number."""
+    """Process settings, set before UNDULA is imported, each only where the user has not set it: one
+    BLAS thread (UNDULA warns about threaded OpenBLAS); at most eight threads for UNDULA's CPU
+    operator actions (``UNDULA_CPU_THREADS``); one OpenMP thread (``OMP_NUM_THREADS``), because the
+    parallelism comes from Python worker threads (the PSF-response builds, the exposure loading and
+    the operator actions, up to eight each) and an OpenMP library called inside each of them must
+    not start eight threads of its own (every FINUFFT call passes its own thread count); and at
+    most two concurrent GPU transforms (keeping GPU NUFFT plans within a 40 GB card, as in the
+    paper). None of them changes a number."""
     os.environ.setdefault("OPENBLAS_NUM_THREADS", "1")
-    os.environ.setdefault("OMP_NUM_THREADS", "8")
+    os.environ.setdefault("UNDULA_CPU_THREADS", "8")
+    os.environ.setdefault("OMP_NUM_THREADS", "1")
     for key, value in (case.config.get("environment") or {}).items():
         os.environ.setdefault(key, str(value))
 
@@ -127,16 +132,14 @@ def _available_cpus():
 def _response_workers(gpu, n_jobs, cap=8):
     """Worker count for parallel ``transfer.expansion(...)`` builds.
 
-    On GPU each node transform runs through cuFINUFFT while host threads assemble samples, so up
-    to ``cap`` threads run without oversubscription. On CPU each FINUFFT type-1 node call uses 4
-    OpenMP threads (``undula.nufft.type1_sum``), so ``avail // 4`` keeps active threads within
-    the CPUs available to this process (2 workers x 4 threads = 8 on an 8-core machine; 8 workers
-    x 4 = 32 on a server node).
+    Each node transform runs on one thread: through cuFINUFFT on GPU, while host threads assemble
+    samples, and on CPU as a one-thread FINUFFT call (``undula.nufft.type1_sum``). Up to ``cap``
+    workers, at most one per CPU available to this process, therefore keep the active threads
+    within those CPUs on either device. Each worker holds one exposure's build in memory: on an
+    8-core machine the CPU examples peak at about 4 to 6 GB.
     """
     n_jobs = max(1, int(n_jobs))
-    avail = _available_cpus()
-    limit = avail if gpu else max(1, avail // 4)
-    return max(1, min(int(cap), limit, n_jobs))
+    return max(1, min(int(cap), _available_cpus(), n_jobs))
 
 
 class parallel_psf_workflow:

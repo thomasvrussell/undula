@@ -746,8 +746,11 @@ def type1_sum(L, kmax, points, strengths, *, isign=+1, eps=1e-12,
     stream. Host uploads, execution, mode selection, and blocking host download
     share that stream; a call does not synchronize unrelated device work.
 
-    ``device``: 'cpu' (the host FINUFFT), 'gpu' (cuFINUFFT on the currently
-    selected CuPy device, serialized over worker threads), or 'auto'
+    ``device``: 'cpu' (the host FINUFFT, on one thread per call; a fit
+    builds its exposures' responses one after another, so a caller that
+    wants parallelism builds them on worker threads first, as the examples
+    do), 'gpu' (cuFINUFFT on the currently selected CuPy device,
+    serialized over worker threads), or 'auto'
     (the device when CuPy + cuFINUFFT import and a device is present,
     else the host).  A GPU call that fails -- cufinufft absent, no
     device, an unsupported tolerance -- raises (no host fallback).
@@ -797,10 +800,22 @@ def type1_sum(L, kmax, points, strengths, *, isign=+1, eps=1e-12,
         try:
             import finufft
 
+            # one FINUFFT thread, as in every host transform of this module.
+            # FINUFFT takes a positive nthreads without limit: it overrides
+            # OMP_NUM_THREADS (with a warning per call when that is smaller)
+            # and puts its team on every worker thread of a caller that
+            # builds several exposures at once.  Up to 0.6.2 this call asked
+            # for 4.  With 1 the result repeats bit for bit from call to call
+            # (with 4 it did not) and equals the earlier one to rounding:
+            # 6e-16 of its largest value.  A fit builds its exposures'
+            # responses one after another (operator construction), so
+            # there a CPU build is about 1.5 times slower than with 4
+            # threads; building on worker threads first, as the examples
+            # do, gains it back.
             F = finufft.nufft2d1(np.ascontiguousarray(th[:, 1]),
                                  np.ascontiguousarray(th[:, 0]), c,
                                  (side, side), isign=int(isign),
-                                 eps=float(eps), nthreads=4)
+                                 eps=float(eps), nthreads=1)
             if info is not None:
                 info["backend"] = "finufft"
             return _type1_output(F, float(eps), mode_indices, info)

@@ -56,11 +56,14 @@ logger = logging.getLogger("undula.io.stpsf")
 
 #: The STPSF versions on which each recipe of this package was checked against
 #: STPSF's own source and products, by instrument (a stamp's INSTRUME, in
-#: capitals; the note's statements are for 2.1.0; 2.3.0 was verified on
-#: stamps of both instruments).  A stamp of another version is
-#: used all the same, with one warning per version and instrument and the
-#: version kept in the record.
-STPSF_CHECKED_VERSIONS = {"NIRCAM": ("2.1.0", "2.3.0"), "WFI": ("2.1.0", "2.3.0")}
+#: capitals; 2.1.0, 2.3.0 and 2.3.1 have been verified on real stamps).  A
+#: checked version is one whose stamps the recipe reads correctly; it need
+#: not give the PSF of another checked version (`check_stpsf_version` says
+#: what 2.3.1 changed).  A stamp of another version is used all the same,
+#: with one warning per version and instrument and the version kept in the
+#: record.
+STPSF_CHECKED_VERSIONS = {"NIRCAM": ("2.1.0", "2.3.0", "2.3.1"),
+                          "WFI": ("2.1.0", "2.3.0", "2.3.1")}
 
 #: the (version, instrument) pairs already warned about
 _WARNED_VERSIONS = set()
@@ -131,6 +134,17 @@ def check_stpsf_version(version, what="the PSF stamp", instrument=None):
     OVERDIST), so the recipe should be checked against that release before
     its numbers are trusted; the warning says so once per version and
     instrument.
+
+    A checked version does not mean an unchanged PSF.  STPSF 2.3.1 writes
+    every keyword the two recipes read as 2.3.0 does, and its NIRCam stamp
+    is the one of 2.3.0 (bit for bit on the stamp compared).  It builds the
+    WFI wavefront differently: the field-dependent aberration enters before
+    the exit-pupil inversion, and the OPD map is the one of the stamp's own
+    detector.  A WFI stamp of 2.3.1 is therefore another PSF than the 2.3.0
+    stamp of the same request: at F129 the core's offset from the stamp
+    centre changes sign (a shift of 0.04 to 0.06 px) and about 30 % of the
+    light sits elsewhere.  Simulated images and the
+    kernels that difference them must come from one STPSF version.
     """
     if version is None or str(version).strip() == "":
         return None
@@ -149,7 +163,9 @@ def check_stpsf_version(version, what="the PSF stamp", instrument=None):
         first = (version, key) not in _WARNED_VERSIONS
         _WARNED_VERSIONS.add((version, key))
     if first:
-        told = (f"{whose} checked on STPSF {' and '.join(checked)} only" if checked else
+        # "2.1.0", "2.1.0 and 2.3.0", "2.1.0, 2.3.0 and 2.3.1"
+        listed = " and ".join(filter(None, (", ".join(checked[:-1]), *checked[-1:])))
+        told = (f"{whose} checked on STPSF {listed} only" if checked else
                 f"this package has no recipe checked for {key}")
         logger.warning(
             "%s comes from STPSF %s; %s. The stamp is used as it is. Check the recipe "

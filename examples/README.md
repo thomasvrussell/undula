@@ -29,7 +29,7 @@ Carlo variance map, the joint-fit leverage score, and the whitening check).
 - `BACKEND = "gpu"` runs the paper's 512 x 512 tile; the saved outputs come
   from such a run on one A100.
 - `BACKEND = "cpu"` runs a 128 x 128 tile with all the exposures, without a
-  GPU (3 to 4 GB of memory on 8 cores; the core fit, whitening and photometry
+  GPU (4 to 6 GB of memory on 8 cores; the core fit, whitening and photometry
   take 45 to 90 s after the PSF-response setup at the start of each run).
 
 The notebooks call the fit, subtraction, whitening and photometry (Roman) or
@@ -48,13 +48,13 @@ python examples/run_example.py roman_reference_only
 ```
 
 This runs the paper's Roman reference-only case, with all its exposures, on
-the CPU on a 128 x 128 tile (~3 GB of memory; 47 s for the core fit, whitening
+the CPU on a 128 x 128 tile (~6 GB of memory; 46 s for the core fit, whitening
 and photometry after the ePSF and PSF-response setup at the start of each
 run). It ends with
 
 ```text
-roman_reference_only: tile 128 x 128, fit converged True, 272 s
-  stages:    load & ePSF prep 25 s | PSF responses 200 s | core 47 s (init + fit 8 s, whitening 9 s, photometry 30 s)
+roman_reference_only: tile 128 x 128, fit converged True, 247 s
+  stages:    load & ePSF prep 23 s | PSF responses 178 s | core 46 s (init + fit 8 s, whitening 9 s, photometry 29 s)
   transient: 23.453 +- 0.033 AB mag (1508.855 +- 45.558 nJy), measured-flux S/N 33.12, retention 0.9461
   (not compared with the paper run: it used a 512 x 512 tile)
   injected:  23.416 AB mag (the simulation's input flux)
@@ -106,20 +106,20 @@ Roman notebooks compute both from the simulation's noise-free twin.
 Core run times (`init + fit + whitening + photometry`; parenthetical times mark
 when the delivered whitened difference image is ready, before photometry),
 measured one task at a time on an AMD EPYC 7763 node with one A100 GPU
-(2026-11-28; compare Figure 6, panel b of the paper):
+(GPU 2026-11-28, CPU 2026-12-02; compare Figure 6, panel b of the paper):
 
 | Case | GPU (one A100), 512 x 512 | CPU (8 cores), 128 x 128 |
 |---|---|---|
-| `roman_reference_only` | 62 s (diff. ready in 32 s) | 47 s (diff. ready in 17 s), 3.1 GB |
-| `roman_joint` | 82 s (diff. ready in 38 s) | 68 s (diff. ready in 25 s), 3.8 GB |
-| `jwst_reference_only` | 68 s (diff. ready in 36 s) | 49 s (diff. ready in 15 s), 2.9 GB |
-| `jwst_joint` | 98 s (diff. ready in 40 s) | 91 s (diff. ready in 28 s), 3.8 GB |
+| `roman_reference_only` | 62 s (diff. ready in 32 s) | 46 s (diff. ready in 17 s), 6.0 GB |
+| `roman_joint` | 82 s (diff. ready in 38 s) | 68 s (diff. ready in 25 s), 5.6 GB |
+| `jwst_reference_only` | 68 s (diff. ready in 36 s) | 49 s (diff. ready in 14 s), 4.2 GB |
+| `jwst_joint` | 98 s (diff. ready in 40 s) | 91 s (diff. ready in 28 s), 4.7 GB |
 
 In a pipeline or multi-fit session, compiled PSF responses are reused across
 fits and runs (Figure 6, panel a); because these standalone examples keep no
 persistent cache on disk, each fresh run builds them at the start (1.2 to 2.7
-min on the GPU on 8 worker threads; 1.7 to 4.0 min on 8 physical CPU cores on 2
-workers × 4 FINUFFT threads) and prepares effective PSFs from the raw STPSF
+min on the GPU on 8 worker threads; 1.1 to 3.0 min on 8 physical CPU cores on 8
+workers × 1 FINUFFT thread) and prepares effective PSFs from the raw STPSF
 grids (`load & ePSF prep`: 0.2 to 1.4 min). The notebooks additionally enable
 the optional 24-draw Monte Carlo variance map and 16-draw joint leverage
 diagnostics by default (Figure 6, panel c; turn off in `Settings` for a faster
