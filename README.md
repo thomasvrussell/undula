@@ -50,8 +50,8 @@ and Monte Carlo diagnostics, on a CPU or at full size on a GPU; see
 ## Author, citation and license
 
 UNDULA is developed by **Lei Hu**. If you use it, cite Hu et al. (2026),
-*Bias-Controlled Difference Imaging for Undersampled Space-Based Observations*
-(in preparation). See [CITATION.cff](CITATION.cff) for citation metadata.
+*Bias-Controlled Difference Imaging for Undersampled Space-Based Observations*.
+See [CITATION.cff](CITATION.cff) for citation metadata.
 
 Copyright © 2026 Lei Hu. Licensed under the
 [BSD 3-Clause License](LICENSE) (`BSD-3-Clause`).

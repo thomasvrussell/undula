@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.7.1 (2026-12-02)
+
+Only the version number and the citation text change; the code and its results are those of 0.7.0.
+
+- The paper, Hu et al. (2026), *Bias-Controlled Difference Imaging for Undersampled Space-Based
+  Observations*, is no longer marked "in preparation" in the README and `CITATION.cff`, ahead of
+  its posting on arXiv.
+
 ## 0.7.0 (2026-12-02)
 
 The method is now called bias-controlled difference imaging, and UNDULA stands for "Undersampled

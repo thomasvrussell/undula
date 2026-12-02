@@ -7,7 +7,7 @@ authors:
     given-names: Lei
     email: astroleihu@gmail.com
 license: BSD-3-Clause
-version: 0.7.0
+version: 0.7.1
 date-released: 2026-12-02
 repository-code: "https://github.com/thomasvrussell/undula"
 preferred-citation:
@@ -32,4 +32,3 @@ preferred-citation:
       given-names: Ming-Yang
     - name: "NASA Roman Supernova Project Infrastructure Team"
   year: 2026
-  journal: "in preparation"
