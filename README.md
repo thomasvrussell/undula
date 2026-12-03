@@ -36,6 +36,9 @@ Hu et al. 2026).
 ## Examples
 
 ```bash
+mkdir -p examples/data
+curl -fL https://github.com/thomasvrussell/undula-data/releases/download/v1.0.0/undula-example-roman_reference_only.tar.gz \
+  | tar -xz -C examples/data
 python examples/run_example.py roman_reference_only
 ```
 

@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.7.2 (2026-12-03)
+
+Documentation and version number only; the code and its results are those of 0.7.0.
+
+- The four demonstration data folders (`roman_reference_only`, `roman_joint`,
+  `jwst_reference_only`, `jwst_joint`) are published as release archives on GitHub at
+  `thomasvrussell/undula-data` (`v1.0.0`), and `README.md` and `examples/README.md` give the
+  commands to download and unpack them into `examples/data/`.
+
 ## 0.7.1 (2026-12-02)
 
 Only the version number and the citation text change; the code and its results are those of 0.7.0.

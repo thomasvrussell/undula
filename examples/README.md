@@ -44,6 +44,9 @@ files.
 
 ```bash
 python -m pip install -e '.[fast]'
+mkdir -p examples/data
+curl -fL https://github.com/thomasvrussell/undula-data/releases/download/v1.0.0/undula-example-roman_reference_only.tar.gz \
+  | tar -xz -C examples/data
 python examples/run_example.py roman_reference_only
 ```
 
@@ -135,12 +138,25 @@ retention from 0.844 to 0.846). Run on the full exposures,
 ## Data
 
 Each case needs its folder in `examples/data/`. The four folders (331 to 699 MB
-each) are distributed separately as an archive accompanying the paper release
-(link to be added upon publication). Each folder holds `config.json` (the
-settings of the paper's run), the exposures (including the noise-free twin and
-injected-transient arrays for the two Roman simulations), the PSF grids,
-`expected.json` (the numbers of the paper's run), and `manifest.json` (SHA-256
-checksums).
+unpacked; 328 to 656 MB as `.tar.gz` archives) are published under the
+[undula-data v1.0.0 release](https://github.com/thomasvrussell/undula-data/releases/tag/v1.0.0).
+From the repository root, unpack all four with
+
+```bash
+mkdir -p examples/data
+for case in roman_reference_only roman_joint jwst_reference_only jwst_joint; do
+  curl -fL "https://github.com/thomasvrussell/undula-data/releases/download/v1.0.0/undula-example-${case}.tar.gz" \
+    | tar -xz -C examples/data
+done
+```
+
+(While the repository is private, download the assets with
+`gh release download v1.0.0 --repo thomasvrussell/undula-data -p 'undula-example-*.tar.gz' -D examples/data`
+and unpack each archive there with `tar -xzf ... -C examples/data`.) Each folder
+holds `config.json` (the settings of the paper's run), the exposures (including
+the noise-free twin and injected-transient arrays for the two Roman
+simulations), the PSF grids, `expected.json` (the numbers of the paper's run),
+and `manifest.json` (SHA-256 checksums).
 
 ## The two routes
 
