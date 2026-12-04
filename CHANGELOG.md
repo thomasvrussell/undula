@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.7.3 (2026-12-04)
+
+The startup banner only; the code and its results are those of 0.7.0.
+
+- The D of the banner's wordmark ends with the same foot as the other letters. It had kept the
+  `~~` tail of its source font (FIGlet Isometric1); its last two rows are now those of the same
+  family's Isometric2 D. The four demonstration data archives are hosted at
+  `thomasvrussell/undula-data` (`v1.0.0`).
+
 ## 0.7.2 (2026-12-03)
 
 Documentation and version number only; the code and its results are those of 0.7.0.
