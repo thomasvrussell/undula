@@ -135,8 +135,11 @@ def _response_workers(gpu, n_jobs, cap=8):
     Each node transform runs on one thread: through cuFINUFFT on GPU, while host threads assemble
     samples, and on CPU as a one-thread FINUFFT call (``undula.nufft.type1_sum``). Up to ``cap``
     workers, at most one per CPU available to this process, therefore keep the active threads
-    within those CPUs on either device. Each worker holds one exposure's build in memory: on an
-    8-core machine the CPU examples peak at about 4 to 6 GB.
+    within those CPUs on either device. Since 0.7.4 a build runs its own nodes on threads and
+    UNDULA admits one build at a time on the CPU and two on a GPU
+    (`undula.response.BUILDS_AT_ONCE`), so the workers beyond that wait for their turn and the
+    peak memory no longer grows with their number: on an 8-core machine the CPU examples peak at
+    about 3.2 to 4.1 GB (down from 4 to 6 GB in 0.7.3).
     """
     n_jobs = max(1, int(n_jobs))
     return max(1, min(int(cap), _available_cpus(), n_jobs))

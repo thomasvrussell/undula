@@ -20,7 +20,7 @@
 
 
              Undersampled Native-pixel Differencing Using a Linear Algorithm
-                    UNDULA v0.7.3  |  Author: Lei Hu  |  BSD-3-Clause
+                    UNDULA v0.7.4  |  Author: Lei Hu  |  BSD-3-Clause
                          https://github.com/thomasvrussell/undula
 
 ██████████████████████████████████████████████████████████████████████████████████████████

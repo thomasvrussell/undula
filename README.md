@@ -43,7 +43,7 @@ python examples/run_example.py roman_reference_only
 ```
 
 This quickstart runs the paper's Roman reference-only demonstration, with all
-its exposures, on a CPU on a 128 × 128 tile (no GPU required; ~6 GB of memory).
+its exposures, on a CPU on a 128 × 128 tile (no GPU required; ~3 GB of memory).
 Four notebooks in `examples/` follow the paper's four demonstrations (Roman
 and JWST, reference-only and joint construction) step by step, drawing each
 case's UNDULA row from Figure 3 or Figure 5 along with full-field, whitening,

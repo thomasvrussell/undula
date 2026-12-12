@@ -237,6 +237,15 @@ class _Mapping:
         J = self.jacobian(u, step=step)
         return np.abs(J[:, 0, 0] * J[:, 1, 1] - J[:, 0, 1] * J[:, 1, 0])
 
+    def thread_replicas(self, n):
+        """``n`` mappings of the same map, one for each of ``n`` threads that
+        want to evaluate it side by side, or None when the mapping cannot
+        make them; the caller then evaluates this mapping on one thread, as
+        before.  The base class makes none: only a mapping that knows what
+        its own evaluation writes (`WCSMapping`: the scratch state of its
+        WCS objects) can say what a second thread needs."""
+        return None
+
     def _newton(self, x, u0, tol=1e-12, maxiter=30):
         """Refine u0 to Gamma(u) = x by Newton iteration on the exact
         forward map.  Stops at max |Gamma(u) - x| <= tol plane units or at
@@ -469,6 +478,19 @@ class ReferenceChiefRayMapping(_Mapping):
         return self.base.jacobian(self.wcs_offset_vector.forward(points), step=step) @ (
             derivative + np.eye(2))
 
+    def thread_replicas(self, n):
+        """Replicas of the base mapping, each composed with this mapping's WCS
+        offset vector (the vector is only read during an evaluation, so all
+        of them share it).  None when the base makes none, and for a
+        subclass, whose map this class cannot rebuild."""
+        if type(self) is not ReferenceChiefRayMapping:
+            return None
+        make_replicas = getattr(self.base, "thread_replicas", None)
+        bases = make_replicas(n) if make_replicas is not None else None
+        if bases is None:
+            return None
+        return [ReferenceChiefRayMapping(base, self.wcs_offset_vector) for base in bases]
+
 
 class WCSMapping(_Mapping):
     r"""Gamma = plane_wcs^{-1} o exposure_wcs: an exposure's pixels on the
@@ -530,6 +552,26 @@ class WCSMapping(_Mapping):
     def __setstate__(self, state):
         self.__dict__.update(state)
         self._lock = _WCS_LOCK if state["_lock"] else threading.RLock()
+
+    def thread_replicas(self, n):
+        """``n`` further mappings of the same two WCS objects, each with
+        private copies and a lock of its own like this one, so that ``n``
+        threads can evaluate one exposure's map concurrently when building
+        the fine transport lattice. The copies are
+        made here, on the calling thread and under this mapping's lock: no
+        thread evaluates the objects while they are copied, and no worker
+        thread ever copies a WCS. For TAN and SIP headers, the copies give
+        bitwise identical results to the original. Returns None for subclasses
+        whose maps cannot be rebuilt, or when copying is unavailable and all
+        replicas would have to share the same process-wide lock."""
+        if type(self) is not WCSMapping or self._lock is _WCS_LOCK:
+            return None
+        with self._lock:
+            replicas = [WCSMapping(self.exposure_wcs, self.plane_wcs, origin=self.origin)
+                        for _ in range(max(0, int(n)))]
+        if any(replica._lock is _WCS_LOCK for replica in replicas):
+            return None
+        return replicas
 
     def solid_angle(self, u):
         """Native-pixel solid angles (sr) at detector positions ``u``,

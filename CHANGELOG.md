@@ -1,5 +1,42 @@
 # Changelog
 
+## 0.7.4 (2026-12-11)
+
+The one-time compilation of the PSF responses is faster and needs less memory; no result changes.
+On the CPU every product is the 0.7.3 product bit for bit; on a GPU the products agree with those
+of 0.7.3 as two 0.7.3 runs agree with each other.
+
+- The exact transport of a gridded PSF now runs on its own threads. Its nodes are independent
+  (each is one transform of that node's kernel samples), so the three passes over them, and the
+  evaluation of the map Gamma on the build's fine lattice, are spread over the threads of the
+  build, and the rows are assembled in node order. This continues the 0.7.0 change, which put
+  every host transform on one FINUFFT thread and left the parallelism to a caller's worker pool,
+  one exposure per worker: the parallelism now sits inside the build, so a fit that builds its
+  exposures' responses one after another gets it too. The number of threads follows the rule of
+  the CPU operator actions: none unless BLAS is confined (`OPENBLAS_NUM_THREADS=1`), then
+  `UNDULA_CPU_THREADS`, else the outer team of `OMP_NUM_THREADS`, else eight
+  (`undula.response.build_thread_count`). With `UNDULA_CPU_THREADS=1` or a user-supplied ePSF
+  callable the build stays on the calling thread as in 0.7.3.
+- With a budget above one thread, one gridded build uses the full budget on the CPU and two
+  share it on the GPU (`undula.response.BUILDS_AT_ONCE`). A caller's worker pool therefore no longer
+  holds one set of fine lattices per worker. In the examples at 128 pixels on 8 CPU cores the
+  responses take 58 to 111 s (70 to 190 s with 0.7.3) and the peak memory is 3.2 to 4.1 GB (4.0
+  to 6.1); at 512 pixels on an A100 they take 63 to 132 s (84 to 232) and the peak host memory is
+  9.8 to 15.2 GB (12.5 to 30.1), both versions measured side by side with 8 cores per run. The
+  core run (scene fit, whitening, photometry) is unchanged.
+- The bilinear interpolation of a gridded ePSF between its fiducials is summed along the two axes
+  of the stamp, over the samples where a fiducial's weight is not zero, instead of over the whole
+  stamp window for every fiducial. The products and their order are those of 0.7.3, so the sum is
+  the same to the last bit.
+- A `WCSMapping`, and a `ReferenceChiefRayMapping` built on one, can make private replicas of
+  itself (`thread_replicas`), which lets several threads evaluate one exposure's map side by
+  side; the copies are made on the calling thread, under the mapping's lock. A WCS that cannot be
+  copied, and every other mapping, is evaluated on one thread as before.
+- The GPU transform of the transport (`undula.nufft.type1_sum` on a device) prepares its host
+  arrays before it takes the device lock. The `gpu` extra requires `cufinufft>=2.5.0` so that
+  repeated calls to `plan.setpts()` release the previous coordinates.
+- The examples keep their worker pools; the workers now wait for their turn at the build.
+
 ## 0.7.3 (2026-12-04)
 
 The startup banner only; the code and its results are those of 0.7.0.

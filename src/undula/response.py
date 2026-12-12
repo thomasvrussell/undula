@@ -136,6 +136,7 @@ import os
 import threading
 import time
 import weakref
+from concurrent import futures
 
 import numpy as np
 
@@ -535,6 +536,33 @@ def _hat(g, t, j):
     return w
 
 
+def _tent_run(g, t, j):
+    """``(w, run)``: the tent weights ``w = _hat(g, t, j)`` of node j at the
+    1-D coordinates t, and the slice ``run`` from their first to their last
+    nonzero entry (None when every weight is zero).  Every weight outside
+    ``run`` is exactly zero.  For sorted coordinates the run is the tent's
+    support; for unsorted ones it may hold zeros, which are then multiplied
+    like any other weight."""
+    w = _hat(g, t, j)
+    nonzero = np.flatnonzero(w)
+    if nonzero.size == 0:
+        return w, None
+    return w, slice(int(nonzero[0]), int(nonzero[-1]) + 1)
+
+
+def _lattice_axes(source):
+    """``(x, y)`` when the (ny, nx, 2) coordinates ``source`` are those of a
+    Cartesian lattice -- every row holds the same x values and every column
+    the same y values, compared exactly -- else None.  A NaN is unequal to
+    itself, so coordinates holding one are never taken for a lattice."""
+    if source.ndim != 3 or source.shape[0] == 0 or source.shape[1] == 0:
+        return None
+    x, y = source[0, :, 0], source[:, 0, 1]
+    if not (np.all(source[..., 0] == x) and np.all(source[..., 1] == y[:, None])):
+        return None
+    return x, y
+
+
 class _StampModel:
     """Chief-ray profiles interpolated at each physical SOURCE position.
 
@@ -681,18 +709,7 @@ class _StampModel:
             return self.source_values(members, source, excess, rows, cols)
         sxc, outx, ex = self._axis_weights(self.grid_x, sx, "x")
         syc, outy, ey = self._axis_weights(self.grid_y, sy, "y")
-        hx = {}
-        hy = {}
-        val = np.zeros((np.size(sy), np.size(sx)))
-        for iy, ix in members:
-            if ix not in hx:
-                hx[ix] = _hat(self.grid_x, sxc, ix)
-            if iy not in hy:
-                hy[iy] = _hat(self.grid_y, syc, iy)
-            wx, wy = hx[ix], hy[iy]
-            if not (wx.any() and wy.any()):
-                continue
-            val += wy[:, None] * wx[None, :] * self.stamps[iy, ix][rows, cols]
+        val = self._bilinear_sum(members, sxc, syc, rows, cols)
         if ex or ey:
             aff = outy[:, None] | outx[None, :]
             tot = float(np.abs(val).sum())
@@ -723,26 +740,67 @@ class _StampModel:
             excess = np.abs(geometric - source)
         return source, excess
 
-    def source_values(self, members, source, excess, rows, cols):
-        """Evaluate the same physical field using already checked coordinates."""
-        val = np.zeros(source.shape[:-1])
-        # Each axis weight is shared by every member along the other axis.
-        # Preserve multiplication and accumulation order for nonzero members.
-        x_weights, y_weights = {}, {}
+    def _bilinear_sum(self, members, x, y, rows, cols):
+        """sum over ``members`` (iy, ix) of hat_iy(y_j) hat_ix(x_i) times the
+        stamp window of that fiducial, for source coordinates that separate
+        into one x per stamp column and one y per stamp row: (y.size, x.size).
+
+        A fiducial's tent weight vanishes outside the two grid cells next to
+        it, so along each axis its weights are nonzero on one short run of
+        samples only (`_tent_run`), and the fiducial adds to the window
+        formed by its two runs and to nothing else.  The sum is that of
+        0.7.3 bit for bit, where every fiducial was multiplied over the
+        whole stamp window: each product is formed in the same order,
+        (hat_y hat_x) times the stamp value, and the fiducials are added in
+        the order of ``members``; what is skipped are terms (0 times a
+        finite stamp value) = +-0.0, and adding +-0.0 changes no bit of a
+        sum that starts at +0.0 (such a sum is never -0.0). The two forms
+        therefore give byte-for-byte identical results."""
+        val = np.zeros((np.size(y), np.size(x)))
+        along_x, along_y = {}, {}
         for iy, ix in members:
-            if ix not in x_weights:
-                wx = _hat(self.grid_x, source[..., 0], ix)
-                x_weights[ix] = (wx, bool(np.any(wx)))
-            if iy not in y_weights:
-                wy = _hat(self.grid_y, source[..., 1], iy)
-                y_weights[iy] = (wy, bool(np.any(wy)))
-            wx, active_x = x_weights[ix]
-            wy, active_y = y_weights[iy]
-            if not (active_x and active_y):
+            if ix not in along_x:
+                along_x[ix] = _tent_run(self.grid_x, x, ix)
+            if iy not in along_y:
+                along_y[iy] = _tent_run(self.grid_y, y, iy)
+            (wx, run_x), (wy, run_y) = along_x[ix], along_y[iy]
+            if run_x is None or run_y is None:
                 continue
-            weight = wx * wy
-            if np.any(weight):
-                val += weight * self.stamps[iy, ix][rows, cols]
+            val[run_y, run_x] += (wy[run_y, None] * wx[None, run_x]
+                                  * self.stamps[iy, ix][rows, cols][run_y, run_x])
+        return val
+
+    def source_values(self, members, source, excess, rows, cols):
+        """Evaluate the same physical field using already checked coordinates.
+
+        The coordinates of a stamp window are those of a Cartesian lattice
+        whenever the continuation acts on each axis by itself (the bounded
+        field's projection does): every row then has the same x and every
+        column the same y, and the sum is taken along the two axes
+        (`_bilinear_sum`).  That is decided by comparing the values, never
+        assumed; any other ``source`` takes the general sum below."""
+        axes = _lattice_axes(source)
+        if axes is not None:
+            val = self._bilinear_sum(members, axes[0], axes[1], rows, cols)
+        else:
+            val = np.zeros(source.shape[:-1])
+            # Each axis weight is shared by every member along the other axis.
+            # Preserve multiplication and accumulation order for nonzero members.
+            x_weights, y_weights = {}, {}
+            for iy, ix in members:
+                if ix not in x_weights:
+                    wx = _hat(self.grid_x, source[..., 0], ix)
+                    x_weights[ix] = (wx, bool(np.any(wx)))
+                if iy not in y_weights:
+                    wy = _hat(self.grid_y, source[..., 1], iy)
+                    y_weights[iy] = (wy, bool(np.any(wy)))
+                wx, active_x = x_weights[ix]
+                wy, active_y = y_weights[iy]
+                if not (active_x and active_y):
+                    continue
+                weight = wx * wy
+                if np.any(weight):
+                    val += weight * self.stamps[iy, ix][rows, cols]
         maximum = float(np.max(excess))
         if maximum:
             total = float(np.abs(val).sum())
@@ -2015,16 +2073,135 @@ def _lattice_area(x_plane, qx, qy, h):
     return jac_area
 
 
+class _BuildThreads:
+    """The worker threads of ONE exact-transport build: an ordered map over
+    its independent pieces, the build nodes and the row blocks of a lattice.
+
+    ``count`` = 1 is the serial build of 0.7.3: the map is a plain loop on
+    the calling thread.  With more, the pieces run on up to ``count``
+    threads between ``__enter__`` and ``__exit__``.  The results come back
+    in the order of the items, so whatever is assembled from them is bit for
+    bit the serial result.  A piece that raises is re-raised on the calling
+    thread -- the first in item order, the one a serial loop would have
+    met -- after the pieces already running have ended and the waiting ones
+    were withdrawn: no thread still reads the build's lattices when the
+    error leaves.
+
+    ``device_id``: on a build that uses the GPU transform, the CuPy device
+    that was current on the calling thread.  A new thread starts on device
+    0, and `undula.nufft.type1_sum` works on the current device, so every
+    piece selects that device first.
+    """
+
+    def __init__(self, count=1, device_id=None):
+        self.count = max(1, int(count))
+        self._device_id = device_id
+        self._pool = None
+
+    def __enter__(self):
+        if self.count > 1:
+            self._pool = futures.ThreadPoolExecutor(
+                max_workers=self.count, thread_name_prefix="undula-transport")
+        return self
+
+    def __exit__(self, *exc):
+        if self._pool is not None:
+            self._pool.shutdown(wait=True)
+            self._pool = None
+        return False
+
+    def _piece(self, fn, item):
+        if self._device_id is None:
+            return fn(item)
+        import cupy
+
+        with cupy.cuda.Device(self._device_id):
+            return fn(item)
+
+    def map(self, fn, items):
+        """``[fn(item) for item in items]``, on the build's threads when it has any."""
+        items = list(items)
+        if self._pool is None or len(items) < 2:
+            return [fn(item) for item in items]
+        running = [self._pool.submit(self._piece, fn, item) for item in items]
+        try:
+            return [piece.result() for piece in running]
+        finally:
+            for piece in running:
+                piece.cancel()
+            futures.wait(running)
+
+
+#: Smallest block of lattice points worth a thread of its own when a build
+#: fills a fine lattice with the map Gamma: a lattice is split into at most
+#: (its points // this) row blocks, so one below twice this size is filled on
+#: the calling thread, as in 0.7.3.
+_LATTICE_BLOCK_POINTS = 1 << 17
+
+
+def _lattice_forward(mapping, Ux, Uy, threads):
+    r"""Gamma on the Cartesian lattice Ux x Uy of detector positions:
+    ``x_plane`` (Uy.size, Ux.size, 2), the map evaluated in chunks of at most
+    2^20 points.
+
+    On one thread the rows are taken in order, as in 0.7.3.  With the
+    build's threads (`_BuildThreads`) and a mapping that makes private
+    replicas of itself (`undula.geometry._Mapping.thread_replicas`: a
+    `WCSMapping`, or a `ReferenceChiefRayMapping` on one), the rows are
+    split into contiguous blocks, one replica and one thread per block.  The
+    map is evaluated point by point, so the split changes no bit of the
+    result.  The replicas are made here, on the calling
+    thread, before any block starts.  A mapping that makes none -- an
+    affine or analytic map, a WCS that cannot be copied -- is evaluated on
+    the calling thread.
+
+    Paper
+    -----
+    Sec. 2.1 (sec:reference-pixel), Native-pixel responses on the shared plane.
+      mapping      \Gamma_e, evaluated at the kernel samples \bm u_k of every
+                   build node   Eq. 1 (eq:detector-to-shared)
+    """
+    x_plane = np.empty((Uy.size, Ux.size, 2))
+    rows = max(1, (1 << 20) // max(Ux.size, 1))
+
+    def fill(block):
+        gamma, first, last = block
+        for s in range(first, last, rows):
+            e = min(s + rows, last)
+            PX, PY = np.meshgrid(Ux, Uy[s:e])
+            pts = np.stack([PX.ravel(), PY.ravel()], axis=1)
+            x_plane[s:e] = gamma.forward(pts).reshape(PX.shape + (2,))
+
+    n_blocks = min(threads.count, Uy.size, x_plane[..., 0].size // _LATTICE_BLOCK_POINTS)
+    # a mapping written outside `undula.geometry` need not know about replicas
+    make_replicas = getattr(mapping, "thread_replicas", None) if n_blocks > 1 else None
+    replicas = make_replicas(n_blocks) if make_replicas is not None else None
+    if not replicas:
+        fill((mapping, 0, Uy.size))
+        return x_plane
+    edges = np.linspace(0, Uy.size, len(replicas) + 1).astype(int)
+    threads.map(fill, [(gamma, int(a), int(b))
+                       for gamma, a, b in zip(replicas, edges[:-1], edges[1:]) if b > a])
+    return x_plane
+
+
 class _NodeEvaluator:
     """W at build nodes on the stamp lattice by the exact transport:
     Gamma and A evaluated once on the fine detector grid of each stamp
-    origin, one type-1 NUFFT (or a direct sum) per node."""
+    origin, one type-1 NUFFT (or a direct sum) per node.
+
+    ``threads`` (`_BuildThreads`, default one thread) fills the lattices
+    with Gamma here; `values` of different nodes may then be called from
+    those threads side by side: a node reads the lattices and writes nothing
+    but the source-coordinate cache of a bounded field, which fills under
+    one lock per lattice (`_source_coordinates`)."""
 
     def __init__(self, model, mapping, m_nodes, L, kmax, nu_list,
                  geometric_solid_angle=None, eps=TRANSFER_NUFFT_EPS,
-                 device="cpu"):
+                 device="cpu", threads=None):
         self.model, self.mapping = model, mapping
         self.device = device
+        threads = _BuildThreads() if threads is None else threads
         self.nufft_backend = None
         self.h = h = _sample_steps(model)
         hx, hy = h
@@ -2080,12 +2257,8 @@ class _NodeEvaluator:
                 continue
             Ux = (qx + fr[0]) * hx
             Uy = (qy + fr[1]) * hy
-            x_plane = np.empty((qy.size, qx.size, 2))
+            x_plane = _lattice_forward(mapping, Ux, Uy, threads)
             rows = max(1, (1 << 20) // max(qx.size, 1))
-            for s in range(0, qy.size, rows):
-                PX, PY = np.meshgrid(Ux, Uy[s:s + rows])
-                pts = np.stack([PX.ravel(), PY.ravel()], axis=1)
-                x_plane[s:s + rows] = mapping.forward(pts).reshape(PX.shape + (2,))
             if exact_J:
                 jac_area = np.empty((qy.size, qx.size))
                 for s in range(0, qy.size, rows):
@@ -2103,6 +2276,9 @@ class _NodeEvaluator:
                                     qsx=qsx, qsy=qsy, deltas=model.deltas(origin)))
         if not self.groups:
             raise ValueError("no ePSF fiducial reaches the exposure's footprint")
+        # one lock per lattice for the source-coordinate cache (kept beside the
+        # groups, which stay plain records)
+        self._source_locks = {id(g): threading.Lock() for g in self.groups}
         # at most one stamp window per lattice per node (zero weights dropped)
         self.n_samples = ny * nx * len(self.groups)
         self.lattice_points = sum(g["x_plane"].shape[0] * g["x_plane"].shape[1]
@@ -2114,23 +2290,30 @@ class _NodeEvaluator:
         Populate only requested stamp windows. Geometry finite-difference
         neighbors and unused Cartesian grid cells must never query the optical
         field: their coverage is not required by a receiving-pixel kernel.
+
+        Nodes evaluated on the build's threads share this cache, so a window
+        is looked up and filled under the lock of its lattice.  The views
+        returned stay valid afterwards without it: a later call writes only
+        points that were still missing, never a point of a window that was
+        already handed out.
         """
-        if "source_valid" not in g:
-            g["source_valid"] = np.zeros(g["jac_area"].shape, dtype=bool)
-            g["source"] = np.empty(g["x_plane"].shape)
-            g["source_excess"] = np.empty(g["x_plane"].shape)
-        valid = g["source_valid"][sl]
-        source = g["source"][sl]
-        excess = g["source_excess"][sl]
-        missing = ~valid
-        if np.any(missing):
-            yy, xx = np.nonzero(missing)
-            fr = g["origin"] - g["fl"]
-            points = np.column_stack([
-                (g["qx"][sl[1]][xx] + fr[0]) * self.h[0],
-                (g["qy"][sl[0]][yy] + fr[1]) * self.h[1]])
-            source[missing], excess[missing] = self.model.source_coordinates(points)
-            valid[missing] = True
+        with self._source_locks[id(g)]:
+            if "source_valid" not in g:
+                g["source_valid"] = np.zeros(g["jac_area"].shape, dtype=bool)
+                g["source"] = np.empty(g["x_plane"].shape)
+                g["source_excess"] = np.empty(g["x_plane"].shape)
+            valid = g["source_valid"][sl]
+            source = g["source"][sl]
+            excess = g["source_excess"][sl]
+            missing = ~valid
+            if np.any(missing):
+                yy, xx = np.nonzero(missing)
+                fr = g["origin"] - g["fl"]
+                points = np.column_stack([
+                    (g["qx"][sl[1]][xx] + fr[0]) * self.h[0],
+                    (g["qy"][sl[0]][yy] + fr[1]) * self.h[1]])
+                source[missing], excess[missing] = self.model.source_coordinates(points)
+                valid[missing] = True
         return source[::-1, ::-1], excess[::-1, ::-1]
 
     def samples(self, i):
@@ -2278,6 +2461,56 @@ def _warn_unconfined_blas():
 _warn_unconfined_blas()
 
 
+#: Threads for exact-transport builds when neither ``UNDULA_CPU_THREADS``
+#: nor ``OMP_NUM_THREADS`` states a number.  A build has hundreds of
+#: independent nodes (17 x 17 at the production setting), far more than the
+#: handful of exposure terms of a normal action, so the rule of
+#: `undula.operators.cpu_action_threads` -- as many threads as terms -- needs
+#: a bound here; eight is the count the examples and the workflow's loader
+#: already use.
+BUILD_THREADS_DEFAULT = 8
+
+#: Gridded builds that share a budget above one thread, one with the
+#: host transform and two with the GPU transform (there the
+#: node transforms of one build wait on the device while the other evaluates
+#: its lattice on the host).  Every build holds its fine lattices -- Gamma,
+#: the area factor and the source coordinates at every stamp sample its
+#: nodes read -- so this number, not the size of a caller's worker pool,
+#: bounds the memory of the builds.
+BUILDS_AT_ONCE = {"cpu": 1, "gpu": 2}
+_BUILD_GATES = {kind: threading.BoundedSemaphore(n) for kind, n in BUILDS_AT_ONCE.items()}
+
+
+def build_thread_count():
+    """CPU thread budget for the nodes and lattices of gridded builds.
+
+    Use ``UNDULA_CPU_THREADS``, else the outer team of ``OMP_NUM_THREADS``.
+    A missing or malformed setting gives `BUILD_THREADS_DEFAULT`.  As in
+    `undula.operators.cpu_action_threads`, the budget is capped by the CPUs
+    available to the process and is one when OpenBLAS is unconfined."""
+    from .operators import _blas_confined
+
+    count = BUILD_THREADS_DEFAULT
+    requested = os.environ.get("UNDULA_CPU_THREADS")
+    teams = [requested] if requested else os.environ.get("OMP_NUM_THREADS", "").split(",")
+    # Only OpenMP takes a list.  Check every entry before using the outer
+    # one.  int alone accepts strings such as "2_44".
+    if all(t.isascii() and t.strip().isdecimal() for t in teams):
+        try:
+            sizes = [int(t) for t in teams]
+            if requested or min(sizes) > 0:  # UNDULA_CPU_THREADS=0 still means one
+                count = sizes[0]
+        except ValueError:  # more digits than int accepts
+            pass
+    if count <= 1 or (not _blas_confined() and _numpy_uses_openblas()):
+        return 1
+    try:
+        available = len(os.sched_getaffinity(0))
+    except AttributeError:
+        available = os.cpu_count() or 1
+    return max(1, min(count, available))
+
+
 def _exact_expansion(model, mapping, U, L, nu_all, band, *,
                      rank, tol, grid, thin_at, geometric_solid_angle=None,
                      device="cpu"):
@@ -2286,7 +2519,51 @@ def _exact_expansion(model, mapping, U, L, nu_all, band, *,
     "static-transfer-compression", two-stage build of its footnote), and
     the interpolation-error estimate at cell centres.  The numpy BLAS
     calls run under `_EXACT_BLAS_LOCK` (a multithreaded OpenBLAS called
-    from parallel build workers corrupts their results)."""
+    from parallel build workers corrupts their results).
+
+    Threads (0.7.4).  For a gridded ePSF the nodes of the three passes
+    (the build nodes on the thinned modes, the pivot nodes on every mode,
+    the cell centres) and the row blocks of the fine lattice are independent.
+    With a budget above one, each build takes one of the `BUILDS_AT_ONCE`
+    places of its kind and its share of the threads (`_BuildThreads`).
+    Two GPU builds thus share the CPU budget and still take a place each
+    when their share is one thread, to bound the memory of the lattices.
+    A budget of one or a non-grid model keeps the serial build of 0.7.3
+    on the calling thread.  A user's ePSF may reuse a work array or depend
+    on that thread's numpy error settings.
+    The rows of W are stacked in node order, so the SVD, the basis and the
+    coefficient field are those of the serial build bit for bit with the
+    host transform (FINUFFT on one thread repeats its bits), and to the
+    device's own run-to-run rounding with cuFINUFFT."""
+    count = build_thread_count() if model.is_grid else 1
+    if count <= 1:
+        return _build_expansion(
+            _BuildThreads(), model, mapping, U, L, nu_all, band, rank=rank, tol=tol,
+            grid=grid, thin_at=thin_at, geometric_solid_angle=geometric_solid_angle,
+            device=device)
+    kind, device_id = "cpu", None
+    if device in ("gpu", "auto"):
+        from .nufft import _type1_gpu_ready
+
+        if _type1_gpu_ready():
+            import cupy
+
+            kind = "gpu"
+            device_id = int(cupy.cuda.runtime.getDevice())
+            count = max(1, count // BUILDS_AT_ONCE[kind])
+        elif device == "gpu":
+            # Let `type1_sum` report the unavailable GPU on the calling thread.
+            kind, count = "gpu", 1
+    with _BUILD_GATES[kind], _BuildThreads(count, device_id) as threads:
+        return _build_expansion(
+            threads, model, mapping, U, L, nu_all, band, rank=rank, tol=tol,
+            grid=grid, thin_at=thin_at, geometric_solid_angle=geometric_solid_angle,
+            device=device)
+
+
+def _build_expansion(threads, model, mapping, U, L, nu_all, band, *,
+                     rank, tol, grid, thin_at, geometric_solid_angle, device):
+    """The build of `_exact_expansion` on the given threads (`_BuildThreads`)."""
     t0 = time.perf_counter()
     n_all = nu_all.shape[0]
     sel_band = np.ones(n_all, bool) if band is None else band
@@ -2302,14 +2579,15 @@ def _exact_expansion(model, mapping, U, L, nu_all, band, *,
     n_nodes = nodes.shape[0]
     ev = _NodeEvaluator(model, mapping, np.vstack([nodes, mids]), L, kmax,
                         nu_list, geometric_solid_angle=geometric_solid_angle,
-                        device=device)
+                        device=device, threads=threads)
     n_mode = band_idx.size
     thin = max(1, int(np.ceil(n_mode / thin_at)))
     sub = np.arange(0, n_mode, thin)
     sub = np.union1d(sub, n_mode - 1 - sub)
     WB = np.empty((n_nodes, sub.size), complex)
-    for i in range(n_nodes):
-        WB[i] = ev.values(i, band_idx, sub=sub)
+    for i, row in enumerate(threads.map(lambda node: ev.values(node, band_idx, sub=sub),
+                                        range(n_nodes))):
+        WB[i] = row
     with _EXACT_BLAS_LOCK:
         U_, S, Vh = np.linalg.svd(WB, full_matrices=False)
     s0 = float(S[0]) if S.size else 0.0
@@ -2325,7 +2603,7 @@ def _exact_expansion(model, mapping, U, L, nu_all, band, *,
     else:
         with _EXACT_BLAS_LOCK:               # _pivot_rows's A @ a matmuls
             rows = _pivot_rows(U_[:, :R], min(R + 2, n_nodes))
-        Wsel = np.stack([ev.values(i, band_idx) for i in rows])
+        Wsel = np.stack(threads.map(lambda node: ev.values(node, band_idx), rows))
         with _EXACT_BLAS_LOCK:
             basis_band, *_ = np.linalg.lstsq(coef[rows], Wsel, rcond=None)
     basis = np.zeros((R, n_all), dtype=basis_band.dtype)
@@ -2343,8 +2621,8 @@ def _exact_expansion(model, mapping, U, L, nu_all, band, *,
         held = (np.setdiff1d(np.arange(thin // 2, n_mode, thin), sub)
                 if thin > 1 else np.empty(0, int))
         both = np.union1d(sub, held)
-        W_both = np.stack([ev.values(n_nodes + j, band_idx, sub=both)
-                           for j in range(mids.shape[0])])
+        W_both = np.stack(threads.map(
+            lambda j: ev.values(n_nodes + j, band_idx, sub=both), range(mids.shape[0])))
         W_mid = W_both[:, np.searchsorted(both, sub)]
         with _EXACT_BLAS_LOCK:
             z_mid = np.asarray(field(mids * h))

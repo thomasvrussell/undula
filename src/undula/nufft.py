@@ -103,9 +103,16 @@ def _type1_gpu(th, c, side, isign, eps, mode_indices=None):
     indexing, and blocking download all run on the same private stream; no
     caller-stream event or device-wide synchronization is needed. Plan methods
     retain their event ordering for other consumers of ``_OwnedGpuPlan``.
+
+    The contiguous host copies of the coordinates are made before the lock is
+    taken (0.7.4): the transport build calls this from several threads, one
+    node each, and only the device work has to wait its turn.
     """
     import cupy
 
+    x_host = np.ascontiguousarray(th[:, 1])
+    y_host = np.ascontiguousarray(th[:, 0])
+    c_host = np.ascontiguousarray(c)
     device_id = int(cupy.cuda.runtime.getDevice())
     key = (device_id, int(side), int(isign), float(eps))
     with _TYPE1_GPU_LOCK:
@@ -119,9 +126,9 @@ def _type1_gpu(th, c, side, isign, eps, mode_indices=None):
                                      gpu_device_id=device_id, gpu_stream=stream.ptr)
             _TYPE1_GPU_PLANS[key] = plan
         with plan._device, plan._stream:
-            x = cupy.asarray(np.ascontiguousarray(th[:, 1]))
-            y = cupy.asarray(np.ascontiguousarray(th[:, 0]))
-            cw = cupy.asarray(c)
+            x = cupy.asarray(x_host)
+            y = cupy.asarray(y_host)
+            cw = cupy.asarray(c_host)
             plan.setpts(x, y)
             F = plan.execute(cw)
             out = cupy.asnumpy(F if mode_indices is None else
@@ -746,11 +753,10 @@ def type1_sum(L, kmax, points, strengths, *, isign=+1, eps=1e-12,
     stream. Host uploads, execution, mode selection, and blocking host download
     share that stream; a call does not synchronize unrelated device work.
 
-    ``device``: 'cpu' (the host FINUFFT, on one thread per call; a fit
-    builds its exposures' responses one after another, so a caller that
-    wants parallelism builds them on worker threads first, as the examples
-    do), 'gpu' (cuFINUFFT on the currently selected CuPy device,
-    serialized over worker threads), or 'auto'
+    ``device``: 'cpu' (the host FINUFFT, on one thread per call; the
+    transport build calls it from its own threads, one build node each,
+    `undula.response.build_thread_count`), 'gpu' (cuFINUFFT on the currently
+    selected CuPy device, serialized over worker threads), or 'auto'
     (the device when CuPy + cuFINUFFT import and a device is present,
     else the host).  A GPU call that fails -- cufinufft absent, no
     device, an unsupported tolerance -- raises (no host fallback).
@@ -804,14 +810,11 @@ def type1_sum(L, kmax, points, strengths, *, isign=+1, eps=1e-12,
             # FINUFFT takes a positive nthreads without limit: it overrides
             # OMP_NUM_THREADS (with a warning per call when that is smaller)
             # and puts its team on every worker thread of a caller that
-            # builds several exposures at once.  Up to 0.6.2 this call asked
-            # for 4.  With 1 the result repeats bit for bit from call to call
-            # (with 4 it did not) and equals the earlier one to rounding:
-            # 6e-16 of its largest value.  A fit builds its exposures'
-            # responses one after another (operator construction), so
-            # there a CPU build is about 1.5 times slower than with 4
-            # threads; building on worker threads first, as the examples
-            # do, gains it back.
+            # builds several exposures at once.  With nthreads=1 each call
+            # repeats bit for bit (multithreaded calls do not) and agrees to
+            # floating-point rounding (~6e-16).  Parallelism sits one level
+            # up in `undula.response._exact_expansion`, which evaluates
+            # independent build nodes across its own threads.
             F = finufft.nufft2d1(np.ascontiguousarray(th[:, 1]),
                                  np.ascontiguousarray(th[:, 0]), c,
                                  (side, side), isign=int(isign),

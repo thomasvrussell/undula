@@ -27,7 +27,7 @@ classifiers = [
 
 [project.optional-dependencies]
 fast = ["finufft>=2.2"]
-gpu = ["cupy-cuda12x", "cufinufft>=2.2"]
+gpu = ["cupy-cuda12x", "cufinufft>=2.5.0"]
 fits = ["astropy>=5.3"]
 stpsf = ["astropy>=5.3", "pysiaf"]
 position = ["astropy>=5.3", "photutils>=2.0"]

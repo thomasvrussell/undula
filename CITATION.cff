@@ -7,8 +7,8 @@ authors:
     given-names: Lei
     email: astroleihu@gmail.com
 license: BSD-3-Clause
-version: 0.7.3
-date-released: 2026-12-04
+version: 0.7.4
+date-released: 2026-12-11
 repository-code: "https://github.com/thomasvrussell/undula"
 preferred-citation:
   type: article
