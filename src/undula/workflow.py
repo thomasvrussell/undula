@@ -1,156 +1,100 @@
-"""End-to-end constructions from calibrated level-2 exposures.
+"""End-to-end production workflows for calibrated level-2 exposures.
 
-This module provides the end-to-end production flow for calibrated
-level-2 exposures, reducing a run to a configuration and a trigger:
+Provides `ExposureSpec`, `WorkflowConfig`, `run_reference_only`, and
+`run_joint` to execute the full computational pipeline of Section 5
+(sec:computation) in double precision:
 
     from undula.workflow import ExposureSpec, WorkflowConfig, run_reference_only, run_joint
-    refs   = [ExposureSpec(path, epsf_grid=grid_path, wcs_epsf_grid=wcs_grid_path) for ...]
+    refs = [ExposureSpec(path, epsf_grid=grid, wcs_epsf_grid=wcs_grid) for ...]
     target = ExposureSpec(sci_path, epsf_grid=..., transient_epsf_grid=..., wcs_epsf_grid=...)
-    wcs_position_type = ...  # what the WCS uses: how the WCS of the products was made
-    cfg    = WorkflowConfig(ra=..., dec=..., L=256, cutoff=1.25, ridge=0.004, refine=1,
-                            wcs_position_type=wcs_position_type)
+    cfg = WorkflowConfig(ra=..., dec=..., L=256, cutoff=1.25, ridge=0.004,
+                         refine=1, wcs_position_type="chief-ray")
     summary = run_reference_only(cfg, refs, target, out_dir)
-    cfg_j  = WorkflowConfig(ra=..., dec=..., wcs_position_type=wcs_position_type,
-                            x0_sky=(ra_sn, dec_sn))
+    cfg_j = WorkflowConfig(ra=..., dec=..., wcs_position_type="chief-ray",
+                           x0_sky=(ra_sn, dec_sn))
     summary = run_joint(cfg_j, refs, [target, *other_science], target, out_dir_joint)
 
-Everything JWST-specific is confined to the level-2 reader defaults
-(``undula.io.level2``); every policy is a field of `WorkflowConfig`.
-The package never calls a PSF simulator: ePSF grids (or, for a PSF
-declared constant over the tile, single stamps) are inputs.  The WCS
-position type of the level-2 products (``WorkflowConfig.wcs_position_type``:
-what the detector position used by the WCS is; the space-telescope note's
-Figure 7) has no default.  PSF arrays stay anchored at their source position,
-the reference chief-ray landing point.  For a WCS fitted to centroids, the
-distinct wcs_epsf_grid holds the PSF stamps of the WCS reference stars'
-spectral shape; the WCS offset vector measured on it turns the exposure's
-geometry into the reference chief-ray projection, once, and all static and
-transient families share that geometry.  No spectral family is shifted to
-its own centroid.  That one spectral shape stands for all reference stars:
-a model assumption, not an empirical recalibration of the WCS.
-The main flow receives the resulting complete responses.
+Inputs and WCS Conventions
+--------------------------
+Instrument-specific reader defaults live in ``undula.io.level2``; all run
+policies are fields of `WorkflowConfig`. UNDULA never invokes a PSF simulator:
+ePSF grids (or single stamps with ``psf_constant=True``) are supplied by the
+caller and remain anchored at their reference chief-ray landing points.
+``WorkflowConfig.wcs_position_type`` has no default. For centroid-based WCS
+products, each exposure's WCS offset vector is measured once on its
+``wcs_epsf_grid`` (a model assumption representing the WCS reference stars'
+spectral shape, not an empirical recalibration) and shared across static and
+transient families.
 
-The two modes (never mixed).  The science-side transformation V (paper
-Sec. 3: "We refer to V as the science-side transformation") is
-``WorkflowConfig.science_side_
-transformation``:
+Science-Side Transformation Modes
+---------------------------------
+Controlled by ``WorkflowConfig.science_side_transformation`` (never mixed;
+recorded in ``summary['science_side_transformation']`` and FITS header
+``SSTRANS``):
 
-    "scene-independent-whitening"  (default, mode 1, the paper's flow): V is
-        the frozen local-stationary whitening V-bullet of Sec. 5.5, and the
-        delivered difference is the whitened one.  Everything quoted is
-        computed on the delivered difference; the native difference is an
-        intermediate product, and nothing measured on it stands in for a
-        delivered-difference product (no photometry of any kind on it).
-    "identity"  (mode 2, an implementation option the paper does not
-        advertise): V = I is declared, the native difference IS the
-        delivered difference (paper Sec. 3: "form the native difference
-        with V = I"), and every step runs exactly as in mode 1 with V = I
-        (`whitening.IdentityTransform`): the delivered difference, the
-        fitted-scene bias diagnostic, the photometry with its physical error and observed S/N,
-        the Monte Carlo, the leverage score and the optional bias cap (beyond
-        the paper, labelled V = I).  The Sec. 6.2 whitening check has nothing to check and is
-        skipped with a note in the summary. The optional detection score
-        uses the same complete-response construction in both modes.
+- ``'scene-independent-whitening'`` (default, mode 1): ``V`` is the frozen
+  local-stationary whitener ``V-bullet`` of Sec. 5.5. The native difference is
+  an intermediate product; reported photometry and delivered-image diagnostics
+  act on the delivered whitened difference (whereas the joint leverage score of
+  Sec. 6.1 is evaluated on native pixels before whitening).
+- ``'identity'`` (mode 2): ``V = I`` (`whitening.IdentityTransform`), so the
+  native difference is the delivered difference. Every stage runs with
+  ``V = I``; the Sec. 6.2 whitening check is skipped with a summary note.
 
-``snr`` is the observed S/N, flux / fluxerr: the measured flux of Eq. 152
-(eq:computable-flux) over the square root of Eq. 154
-(eq:computable-flux-variance), as the paper's JWST section quotes it.  The
-S/N of Eq. 155 (eq:computable-snr) takes the true flux F_b; it equals
-F_b / fluxerr.
+Pipeline Stages and Precision
+-----------------------------
+Following Table 1 and Section 5 (sec:computation) for each run:
+back-projected data (R2 / R2, R4; Eq. "matfree-rhs") -> regularized
+static-scene fit (S5 / S6; Eq. "static-refinement-workflow") -> native
+difference (R3; Eq. "native-difference") -> delivered difference (mode 1:
+W1/W2 kernel probing, Eq. "sampled-kernel", then W3/W4; mode 2: ``V = I``) ->
+optional Sec. 6.2 whitening check (Eq. "wc-whitening-error") -> fitted-scene
+bias diagnostic (Eq. "difference-conditional-mean" / Eq. "joint-difference-mean"
+evaluated at ``f-hat``, beyond the paper) -> Sec. 5.6 photometry using the
+adopted template triplet (Eqs. "joint-tangent-columns", "photometric-columns",
+"local-weight", "computable-flux", "computable-flux-variance",
+"computable-flux-bias") -> optional bias noise, Sec. 5.7 Monte Carlo,
+Sec. 6.1 joint leverage score (Eq. "mc-leverage"), and optional bias-cap sweep.
 
-The mode is written to the summary (``science_side_transformation``)
-and to every product header (``SSTRANS``).
+Reported ``snr`` is observed ``flux / fluxerr`` (Eq. 152 (eq:computable-flux)
+over the square root of Eq. 154 (eq:computable-flux-variance)); the expected
+S/N of Eq. 155 (eq:computable-snr) equals ``F_b / fluxerr``. Double precision
+only: ``tol = min(1e-6, 1e-3 * ridge)`` and ``mc_tol = 1e-3`` by default.
+Every solve records its true residual and raises ``solve.ConvergenceError`` on
+failure unless ``allow_unconverged=True`` (which withholds ``fluxerr``;
+zero-ridge solution-map solves still always raise).
 
-Each run follows the computational flow of Section 5 (sec:computation)
-for its construction (companion note action_flow, Part II reference-only,
-Part III joint; action labels of Table 1): back-projected data (R2 /
-R2, R4; Eq. "matfree-rhs") -> static-scene fit (S5 / S6; Eq.
-"static-refinement-workflow") -> native difference (R3; Eq.
-"native-difference", an intermediate product) -> delivered difference
-(mode 1: W3 / W4, the window kernels of V-bullet sampled once from
-W1 / W2 covariance columns, Eq. "sampled-kernel", with the correlation
-range xi_c inferred from C; mode 2: V = I) -> in mode 1, on request
-(``whitening_check=True``), the whitening check of Sec. 6.2 (Eq.
-"wc-whitening-error") -> a fitted-scene diagnostic of the static-scene bias of the
-delivered difference (``difference_bias``: mu of Eq.
-"difference-conditional-mean" / mu_J of Eq. "joint-difference-mean" evaluated with
-the adopted V and the fitted scene f-hat in place of f; beyond the paper, does
-not measure the true bias) -> the photometry
-of Sec. 5.6 (transformed triplet, linear solves, template calibration
-matrix and weight, Eqs. "photometric-columns" / "local-weight"; flux, Eq.
-"computable-flux"; flux variance, Eq. "computable-flux-variance", one
-physical covariance action; with the diagnostic rows omega . difference_bias,
-Eq. "computable-flux-bias" evaluated with f-hat in place of f) -> on
-request (``fitted_scene_bias_noise=True``) the fitted-scene bias noise ->
-on request (product ``delivered_difference_variance_mc``) the Monte Carlo of Sec. 5.7
-(variance map of the delivered difference and the flux variance of the
-production weight, beside the exact one) -> for a joint member the
-leverage score of Sec. 6.1 (Eq. "mc-leverage") -> optionally this package's
-bias-cap sweep (``bias_cap=True``, beyond the paper).  The adopted template triplet
-(paper Eq. "joint-tangent-columns")
-is the only template set, in the joint fit and in the photometry.
+Output Products
+---------------
+Runs claim a new or empty output directory exclusively, checkpoint
+``summary.json`` at each stage, save fit coefficients immediately after the
+fit, and publish FITS files atomically. Canonical names for ``cfg.products``:
 
-Precision and tolerances: double precision only, with the fit tolerance
-following the ridge, tol = min(1e-6, 1e-3 x ridge), and the optional
-Monte Carlo draws at mc_tol = 1e-3 (see `WorkflowConfig`).
-The former single and mixed precision routes are not supported.
-Every solve records its true residual; the summary lists iterations and
-true residuals per step, and an unconverged action raises
-``solve.ConvergenceError`` (``allow_unconverged=True`` marks the product
-instead and no ``fluxerr`` is quoted from it).
+- ``science`` : science cutout (masked pixels NaN).
+- ``scene_model`` : rendered static scene ``B f-hat``.
+- ``native_difference`` : ``S - B f-hat`` (Eq. "native-difference";
+  intermediate in mode 1).
+- ``delivered_difference`` : ``V D`` (Eq. "delivered-difference").
+- ``difference_bias`` : fitted-scene bias diagnostic ``V B (I - P) f-hat``
+  (Eq. 42 / Eq. 93 evaluated at ``f-hat``; does not measure true bias).
+- ``photometric_weight`` : delivered-frame weights ``omega`` (one plane per
+  photometry row; metadata in header and ``summary['products_info']``).
+- ``whitening_kernels`` : (npz, mode 1) serialized `WindowKernels` readable by
+  `load_whitening_kernels`.
+- ``delivered_difference_variance_mc`` : (opt-in) Sec. 5.7 Monte Carlo
+  delivered-difference variance map.
+- ``detection_map`` : (opt-in) complete-response pointwise sigma score on a
+  configurable grid (default 0.25 px; see `undula.detection`).
+- ``mask``, ``science_variance_scene_independent``, ``science_variance_physical``,
+  ``reference_example`` : cutout validity mask, variance maps, and a native
+  reference exposure for display.
 
-Products are published atomically, one array per FITS file, with a running
-``summary.json`` checkpoint at each stage. A run requires a new or empty
-output directory and claims it exclusively. Fit coefficients and their
-metadata are saved immediately after the fit, so later failures retain the
-completed fit. The summary distinguishes running, failed and complete runs;
-failed stages preserve and re-raise the original exception.
-``cfg.products`` selects the following canonical names:
-
-    science                 the science cutout (masked pixels NaN)
-    scene_model             the fitted static scene rendered through the science
-                            response, B f-hat
-    native_difference       the native difference S - B f-hat (Eq. "native-difference"):
-                            an INTERMEDIATE product in mode 1
-    delivered_difference    the delivered difference V D (Eq. "delivered-difference"),
-                            the paper's final product: V-bullet D in mode 1, the native
-                            difference itself in mode 2
-    difference_bias         fitted-scene diagnostic of Eq. 42 / Eq. 93 (beyond the paper):
-                            V B (delta - P) f-hat; does not measure the true bias
-    photometric_weight      the delivered-frame weights omega, one plane per photometry
-                            row (rows, positions and route in the header and in
-                            summary['products_info'])
-    whitening_kernels       (npz, mode 1) the window covariance kernels varrho-hat_{oslash,n}
-                            from which the adopted whitening is built: the WindowKernels
-                            kernels, tiling, zero-lag corrections and range data, enough to
-                            rebuild the WhiteningTransform (`load_whitening_kernels`)
-    delivered_difference_variance_mc  (on request) Monte Carlo variance of the delivered
-                            difference (Sec. 5.7)
-    detection_map           (on request) complete-response pointwise score in sigma
-                            units, on a configurable grid (default 0.25 native pixel);
-                            one covariance action per candidate, so bound the grid
-                            (``detection_half_width``). See `undula.detection`.
-    mask                    valid-pixel mask of the cutout
-    science_variance_scene_independent  scene-independent variance of the cutout (Xi~)
-    science_variance_physical  physical variance of the cutout (Xi)
-    reference_example       one reference exposure as flown (own grid), for display
-
-Optional products (written only when named in ``cfg.products``):
-
-    whitened_science        (mode 1 only) V-bullet S
-    whitened_scene_model    (mode 1 only) V-bullet B f-hat, the same frozen map
-                            (V S - V B f = V D)
-    covariance_residual     (mode 1) the columns script-E e_q of the Sec. 6.2 check at
-                            its sampled pixels (a cube)
-    whitened_background_std (mode 1) source-masked background scatter and unclipped
-                            lag correlations of the delivered difference, in summary.whitening only
-    delivered_transient_model  V T_{l1} F-hat at the adopted position: the flux component
-                            of the delivered difference (no position or dipole refit)
-    delivered_transient_residual  the delivered difference minus that component
-
-Under "identity" the whitened images are the ``science`` and
-``scene_model`` products themselves, and requesting them raises.
-
+Optional products written only when explicitly listed in ``cfg.products``:
+``whitened_science`` and ``whitened_scene_model`` (mode 1 only; rejected under
+``'identity'``), ``covariance_residual`` (mode 1, Sec. 6.2 columns),
+``whitened_background_std`` (mode 1 summary diagnostic),
+``delivered_transient_model`` (``V T_{l1} F-hat``), and
+``delivered_transient_residual``.
 """
 
 from __future__ import annotations

@@ -463,8 +463,12 @@ def _photutils_oversampling(obj, oversample, what):
     if ovs.size not in (1, 2) or not np.all(np.isfinite(ovs)) or np.any(ovs <= 0):
         raise ValueError(f"{what}: no usable oversampling ({ovs.tolist()}); pass oversample=")
     # photutils orders axes (y, x); UNDULA uses coordinate order (x, y).
-    xy = (np.repeat(ovs, 2) if ovs.size == 1 else
-          ovs if oversample is not None else ovs[::-1])
+    if ovs.size == 1:
+        xy = np.repeat(ovs, 2)
+    elif oversample is not None:
+        xy = ovs
+    else:
+        xy = ovs[::-1]
     value = float(xy[0]) if xy[0] == xy[1] else tuple(xy)
     return value, float(np.prod(xy))
 

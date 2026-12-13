@@ -75,57 +75,63 @@ _IDENTITY_WHITENING_NOTE = (
 
 @dataclass
 class ExposureSpec:
-    r"""One level-2 exposure and its effective-PSF model(s).
+    r"""One calibrated level-2 exposure and its effective-PSF model(s).
 
-    path             : the calibrated product (SCI/ERR/DQ/VAR_* extensions).
-                       A physical file may occur only once among a run's fit
-                       inputs, including relative/symlink/hard-link aliases.
-                       A joint target may select that same science member.
-    epsf_grid        : the exposure's ePSF GRID for the static-scene response
-                       (paper Sec. 2: a spatially varying ePSF taken as
-                       exactly known, compressed by the SVD of Eq.
-                       "static-transfer-compression"): a FITS path in the
-                       STPSF ``psf_grid`` / GriddedPSFModel layout, a grid
-                       object, or arrays, as `undula.io.level2` reads them.
-    stamp            : one oversampled ePSF for a genuinely spatially invariant
-                       physical model over the required source domain
-                       (``psf_constant=True``; invariant-model experiments/tests).
-                       It cannot replace the source-dependent complete receiver
-                       kernels of a varying physical field. Without the explicit
-                       declaration, a single stamp is refused.
-    transient_epsf_grid / transient_stamp : the same for the transient (its
-                       SED); default: the static-scene model.
-    psf_constant     : declares a genuinely invariant single-stamp physical field;
-                       it is not a receiver-local varying-field approximation.
-    wcs_position_type : optional for this exposure; None uses
-                       WorkflowConfig.wcs_position_type.  What the detector
-                       position used by this exposure's WCS is (see there).
-    wcs_gaussian_window_r50 : optional for this exposure; None uses
-                       WorkflowConfig.wcs_gaussian_window_r50 (itself None:
-                       taken from the profile).  Only for
-                       wcs_position_type="gaussian-window-centroid".
-    psf_source_position : optional source position (detector pixels) of a
-                       constant effective PSF. Raw STPSF uses its header
-                       position (DET_X, DET_Y). A varying model carries its
-                       own source positions.
-    wcs_epsf_grid    : the PSF stamps computed for the spectral shape of the
-                       WCS reference stars (the note's psi_WCS, Figure 7),
-                       required when the WCS position type is a centroid.
-                       The WCS offset vector c of this exposure is measured
-                       on it, once, and shared by every spectral family. It
-                       may be the static grid itself when the two spectral
-                       shapes are the same.
-    source_field_bounds : calibrated detector pixel-center span, axis-wise
-                       ((xmin,xmax),(ymin,ymax)), in the physical grid's original
-                       geometric frame. Both static and transient fields use
-                       bounded nearest continuation only outside these bounds.
-                       Missing on-detector physical grid coverage remains an error.
-    extra_mask       : optional external bad-pixel mask (array or FITS path); a NONZERO
-                       value marks a pixel as bad (the opposite sense of
-                       ``WorkflowConfig.background_mask_path``, which selects pixels).
-    label            : free text carried into the summary.
-    width_stamp, width_epsf_grid : REMOVED (the PSF-width column is no longer
-                       part of this package); a value raises.
+    Attributes
+    ----------
+    path : str
+        Path to the calibrated FITS product (SCI/ERR/DQ/VAR_* extensions).
+        Each physical file may appear at most once among a run's fit inputs
+        (including relative, symlink, or hard-link aliases); in a joint run,
+        the target may select that same science member.
+    epsf_grid : path or object, optional
+        Spatially varying ePSF grid for the static-scene response (paper
+        Sec. 2; SVD-compressed via Eq. "static-transfer-compression"), given
+        as a STPSF ``psf_grid`` / ``GriddedPSFModel`` FITS path, grid object,
+        or arrays accepted by `undula.io.level2`.
+    stamp : array-like or path, optional
+        Single oversampled ePSF for a genuinely spatially invariant physical
+        model over the required source domain. Requires ``psf_constant=True``;
+        cannot substitute for a spatially varying field.
+    transient_epsf_grid, transient_stamp : path or object, optional
+        Same as ``epsf_grid`` / ``stamp`` for the transient SED; defaults to
+        the static-scene model.
+    psf_constant : bool, default False
+        Explicitly declares a spatially invariant single-stamp physical model
+        (not a receiver-local approximation to a varying field).
+    wcs_position_type : str or None, optional
+        Detector position convention used by this exposure's WCS; ``None``
+        inherits ``WorkflowConfig.wcs_position_type``.
+    wcs_gaussian_window_r50 : float or None, optional
+        Window half-light radius for ``wcs_position_type='gaussian-window-centroid'``;
+        ``None`` inherits ``WorkflowConfig.wcs_gaussian_window_r50``.
+    psf_source_position : tuple of float, optional
+        Detector-pixel source position for a constant ePSF. Raw STPSF stamps
+        default to their ``(DET_X, DET_Y)`` header position; varying grids
+        carry their own source positions.
+    wcs_epsf_grid : path or object, optional
+        ePSF stamps for the spectral shape of the WCS reference stars,
+        required whenever ``wcs_position_type`` is a centroid. Used once to
+        measure the exposure's WCS offset vector ``c`` (shared across all
+        spectral families; may equal ``epsf_grid`` if the spectra match).
+    source_field_bounds : tuple, optional
+        Calibrated detector pixel-center span ``((xmin, xmax), (ymin, ymax))``
+        in the physical grid's original geometric frame. Static and transient
+        fields apply bounded nearest continuation only outside these bounds;
+        missing on-detector coverage remains an error.
+    extra_mask : array-like or path, optional
+        Optional external bad-pixel mask where nonzero marks a bad pixel
+        (opposite sign convention to ``WorkflowConfig.background_mask_path``).
+    label : str, default ""
+        Free-text label copied into the run summary.
+
+    Notes
+    -----
+    The WCS position type describes how the WCS was constructed; the offset
+    vector derived from it is a model quantity rather than an empirical WCS
+    recalibration. Removed arguments (``width_stamp``, ``width_epsf_grid``,
+    ``psf_gauge``, ``reference_displacement``, ``reference_estimator``,
+    ``reference_r50``) are rejected if passed.
 
     Paper
     -----
@@ -144,14 +150,6 @@ class ExposureSpec:
       transient_epsf_grid, transient_stamp  the transient's kernel \mathring\kappa_\ell, from
                   which the adopted template triplet T_{\ell c} is built
                   Eq. 6 (eq:S-detector), Eq. 17 (eq:joint-tangent-columns)
-    The WCS position type is a statement about how the WCS was made. The WCS
-    offset vector computed from it is a model quantity (the note's Figure 7),
-    not an empirical calibration of the WCS.
-
-    Removed arguments (passing one raises as an unknown argument):
-    ``psf_gauge`` and ``reference_displacement``, which offered no choice,
-    and ``reference_estimator`` / ``reference_r50``, now
-    ``wcs_position_type`` / ``wcs_gaussian_window_r50``.
     """
 
     path: str
@@ -182,171 +180,120 @@ class ExposureSpec:
 
 @dataclass
 class WorkflowConfig:
-    r"""All policies of the flow.
+    r"""Configuration and operating policies for end-to-end level-2 workflows.
 
-    The fit defaults are ``L=256``, ``cutoff=1.25``, ``ridge=0.004`` and
-    ``refine=1`` (lambda = 0.004 relative to the mean band diagonal of H,
-    k = 1 -- the relative ridge and refinement count of the paper's
-    reference-only demonstrations in Secs. 7.2 and 8.2; the demonstrations
-    use 512-pixel tiles, and the joint demonstrations the relative ridge
-    0.0063), ``maxiter=3000``, in double precision. ``fast=True``
-    and mixed diagnostics are rejected.
+    All computations run in double precision; ``fast=True``, single/mixed
+    precision, and cropped Monte Carlo products are rejected.
 
-    Tolerances.  A conjugate-gradient solve stops when its residual falls
-    below ``tol`` relative to the right-hand side, and the error left in a
-    mode is the residual divided
-    by the mode's eigenvalue in the ridged normal matrix; for the modes
-    whose eigenvalue of H lies below the ridge lambda (the weakly
-    constrained modes the regularized choice of Sec. 3.2 exists for) the
-    relative error can therefore reach
-
-        ||error|| / ||solution|| <~ tol / (lambda / s-bar),
-        s-bar = the mean diagonal of H,
-
-    which is of order one at tol = 1e-6 with the relative ridge 1e-6
-    (producing tens-of-sigma artifacts in the native difference on
-    weakly constrained tiles).  So ``tol=None``
-    follows the relative ridge, tol = min(1e-6, 1e-3 x ridge) (1e-6 at the
-    default ridge 0.004, matching Sec. 8.2; 1e-9 at ridge 1e-6).  The Monte Carlo draws,
-    which render the solution map applied to the noise directly, use the
-    fixed draw tolerance ``mc_tol=None`` -> 1e-3.  At ``ridge=0`` the
-    fit-tolerance rule gives no tolerance: pass ``tol`` explicitly
-    (``mc_tol=None`` still resolves to 1e-3).
-    The library's own defaults
-    (``SceneFitConfig.tol``, ``SceneModel.default_solve_tol``) are not
-    changed by this rule.
-    The given values remain in ``tol`` and ``mc_tol``; the numerical values
-    used by the workflow are ``resolved_tol`` and ``resolved_mc_tol``.
-    Replacing the configuration with a different ridge recomputes defaults.
-
-    The science-side transformation: ``science_side_transformation`` =
-    "scene-independent-whitening" (default, mode 1: the paper's flow) or
-    "identity" (mode 2: V = I
-    declared, the native difference IS the delivered difference; see the
-    module docstring).
-
-    Whitening (Sec. 5.5): ``xi_c=None`` (default) lets
-    `sample_window_kernels` infer the correlation range xi_c of C from the exact
-    covariance columns it computes (the smallest Chebyshev lag beyond which a
-    column keeps at most ``xi_c_leakage`` (default 1e-2) of its absolute
-    covariance mass; the largest range over every column wins; batched probes
-    are separated by int(``probe_spacing_ratio`` xi_c), default ratio 2.5,
-    never below 2 xi_c + 2); ``window=None`` (default) then chooses the window side
-    w = min(max(``window_min``, 4 xi_c), frame side), stride s = w - 2 xi_c;
-    a given ``window`` (or ``xi_c``) is checked against the paper's
-    constraints.  ``beyond_range_share_max`` sets the warning limit on the
-    share of a covariance column beyond xi_c (one warning above it;
-    recorded).  For a joint-fit member, ``transient_exclusion_radius``
-    (shared-plane coordinate units, matching ``support_radius``; default
-    ``None`` -> ``max(4.0, 1.5 * foot)`` from the 1e-3-of-peak radius of the
-    adopted transient template; ``0`` disables) skips probe candidates near
-    the adopted transient position so the window kernels sample the
-    background covariance rather than the template-deflated core; if a tile
-    or window is small enough that the exclusion disk exhausts a window's
-    interior box (or window), a warning is logged and recorded in
-    ``summary['whitening']['transient_exclusion']``.
-
-    The products ``photometric_weight``, ``whitening_kernels`` and
-    ``difference_bias`` remain on by default, with ``leverage_n_mc=16``
-    for a joint member. Expensive QC is opt-in: ``whitening_check=False``,
-    ``bias_cap=False``, and neither the ``delivered_difference_variance_mc`` nor
-    the ``detection_map`` product (the exact detection map costs one covariance
-    action per candidate position).
-    Selecting that product enables ``n_mc=24`` full-frame draws by default,
-    including every reference and science image; ``n_mc=0`` disables it.
-    Cropped MC products and single/mixed precision are rejected.
-    ``background_whitening_check=True`` enables source-masked background moments
-    and unclipped lag correlations without covariance actions (mode 1 only),
-    independently of the operator check. ``background_mask_path`` supplies a mask
-    that SELECTS the background: a finite value > 0 marks a background pixel (the
-    opposite sense of ``ExposureSpec.extra_mask``, where nonzero marks a bad pixel);
-    otherwise the fitted-scene MAD, source dilation and catalogue-centred exclusion
-    disk define it. The optional ``whitened_background_std`` product enables the
-    same channel and adds its separate legacy clipped-scatter summary.
-    With ``bias_cap_radius=32``, the optional bias diagnostic samples 32 seeded
-    positions in a science-pixel disk about the initial position, a local sampled
-    maximum, not a tile-wide cap. With no radius the full field sweep is retained.
-
-    Positions: the joint construction takes its adopted position(s) from
-    outside (Sec. 2.3: "an external measurement"):
-    ``x0_plane`` (one common plane position or one per science exposure)
-    or ``x0_sky`` ((ra, dec) or one pair per exposure, converted through
-    the tile).  The reference-only construction measures at the target's
-    catalogue position (the tile centre) unless ``x0_plane`` / ``x0_sky``
-    is given.
-
-    ``wcs_position_type`` says what the detector position used by the WCS of
-    the Level-2 products is (eta in Figure 7 of the space-telescope note; "the
-    type of eta").  Required, no default:
-
-      "gaussian-window-centroid"  the WCS was fitted to Gaussian-windowed
-                                  centroids of stars (SExtractor's windowed
-                                  positions and the like)
-      "first-moment-centroid"     the WCS was fitted to first-moment
-                                  centroids of stars
-      "chief-ray"                 the WCS uses the reference chief-ray landing
-                                  point, as in a simulation whose WCS is
-                                  computed from the geometry
-
-    If the WCS was fitted by PSF fitting, pick the type of the origin of the
-    PSF model that was fitted: "chief-ray" for an STPSF model, whose origin
-    is the reference chief-ray landing point; the matching centroid type for
-    an empirical PSF that was centred on its own centroid.
-
-    For a centroid type each exposure's WCS offset vector c is measured, by
-    that type's estimator, on its ``ExposureSpec.wcs_epsf_grid`` (the PSF
-    stamps for the spectral shape of the WCS reference stars, independent of
-    the static and transient spectra), and the exposure's geometry becomes
-    the reference chief-ray projection S = W o H.  For "chief-ray", c = 0 and
-    nothing is measured.  PSF arrays are never moved.  An ExposureSpec may
-    override the type for its own exposure.
-    ``psf_transport_rank``, ``psf_transport_tol`` and ``psf_transport_grid``
-    control the existing numerical response compression for both static and
-    transient families, whether supplied as stamps, physical field grids or
-    prepared products. Defaults remain None, 1e-4 and 12. These controls do not
-    generate optical PSFs, change physical field nodes, or select regularization.
-    An explicit rank must still be checked against the measured representation
-    error; requesting a rank does not certify that error meets the tolerance.
-
-    ``wcs_gaussian_window_r50`` sets the window of "gaussian-window-centroid":
-    the Gaussian window has a full width at half maximum of 2 r50 (native
-    pixels), SExtractor's convention for its windowed positions.  None takes
-    r50 from the profile itself.  "first-moment-centroid" uses the profile's
-    finite support and has no window.  All spectral families share the one
-    geometry and keep their own effective PSFs.  The geometric solid angles
-    of the pixels stay fixed.  A finite PSF stamp is never divided by its
-    sum.  The stamp-sum record is a representation diagnostic, not a
-    renormalization.
-
-    Detection is a score at a trial source coordinate, not an additional image
-    exposure. ``detection_spacing`` is any positive finite number of native
-    detector pixels (default 0.25); the exact plane and detector coordinates
-    accompany the image. Smaller spacing increases candidate evaluations,
-    not the number of independent measurements. Scores use the complete
-    response and physical propagated variance under the same frozen fit and
-    science-side transformation. They are pointwise significance values;
-    searching many correlated positions needs separate false-alarm calibration.
-
-    Further options:
-
-      fitted_scene_bias_noise  True propagates the physical noise of the fitted-scene bias
-                               at the production weight (deterministic adjoint; beyond the
-                               paper)
-      bunit                    the image unit, a surface brightness (default "MJy/sr");
-                               only MJy/sr converts to Jy and AB magnitudes
-      published_mag            a literature magnitude, copied into the summary for comparison
-      psf_broaden              test knob: an extra Gaussian sigma (native px) on every PSF
-                               stamp
-      cutout_margin            the reported science cutout has the native side
-                               L - 2 ``cutout_margin`` (default 0); outside-tile cells masked
-      gpu                      True runs the fit on a GPU (CuPy arrays, GPU NUFFTs);
-                               ``gpu_devices`` acts only then
-      allow_unconverged        True marks an unconverged product instead of raising
-                               ``solve.ConvergenceError``; no ``fluxerr`` is quoted from it
-      detection_half_width     bounds the ``detection_map`` grid to a square of this half
-                               width (native detector pixels, a multiple of
-                               ``detection_spacing``) about the adopted position; None (the
-                               default) covers the whole frame
+    Attributes
+    ----------
+    ra, dec : float
+        Tile center on the sky in degrees.
+    L, cutoff, ridge, refine, maxiter : numeric
+        Static-scene fit defaults: ``L=256`` (native science pixels),
+        ``cutoff=1.25`` (cycles per plane unit), relative ``ridge=0.004``
+        (scaled by the mean in-band diagonal of ``H``; paper reference-only
+        demonstrations in Secs. 7.2 and 8.2 use ``L=512, ridge=0.004, refine=1``,
+        and joint demonstrations use ``ridge=0.0063``), ``refine=1``, and
+        ``maxiter=3000``.
+    tol, mc_tol : float or None
+        Fit and Monte Carlo solve tolerances (resolved into ``resolved_tol``
+        and ``resolved_mc_tol``; replacing ``ridge`` recomputes defaults).
+        Because CG relative solution error on weakly constrained modes scales
+        as ``tol / (lambda / s_bar)``, ``tol=None`` resolves to
+        ``min(1e-6, 1e-3 * ridge)`` (explicit ``tol`` is required when
+        ``ridge=0``). ``mc_tol=None`` resolves to ``1e-3``. Library-level
+        defaults (``SceneFitConfig.tol``, ``SceneModel.default_solve_tol``)
+        are unaffected.
+    science_side_transformation : {'scene-independent-whitening', 'identity'}
+        Science-side transformation ``V``. ``'scene-independent-whitening'``
+        (default, mode 1) applies the frozen local-stationary whitener of
+        Sec. 5.5; ``'identity'`` (mode 2) sets ``V = I`` so the native
+        difference is the delivered difference.
+    xi_c, window, window_min, xi_c_leakage, probe_spacing_ratio, beyond_range_share_max : numeric
+        Local-stationary whitening controls (Sec. 5.5; see
+        `sample_window_kernels`). With ``xi_c=None`` and ``window=None``,
+        ``xi_c`` is inferred from exact covariance columns via the
+        ``xi_c_leakage`` (default 1e-2) mass rule, batched probes stay at least
+        ``max(int(probe_spacing_ratio * xi_c), 2 * xi_c + 2)`` pixels apart
+        (default ratio 2.5), and ``w = min(max(window_min, 4 * xi_c), max(ny, nx))``
+        with stride ``s = w - 2 * xi_c``. ``beyond_range_share_max`` sets the
+        warning limit on out-of-range column mass.
+    transient_exclusion_radius : float or None
+        On joint-fit members, skips whitening probes within this Euclidean
+        distance (shared-plane units, matching ``support_radius``) of
+        ``x_adopted``. ``None`` adapts to ``max(4.0, 1.5 * foot)`` from the
+        1e-3-of-peak radius of the adopted template; ``0`` disables exclusion.
+        Logs and records a warning in ``summary['whitening']['transient_exclusion']``
+        if exclusion exhausts a window's interior box or full window.
+    x0_plane, x0_sky : array-like or None
+        Adopted transient position(s) (Sec. 2.3): one shared-plane position or
+        ``(ra, dec)`` pair, or one per science exposure. Required externally
+        for joint fits; reference-only fits default to the tile center.
+    wcs_position_type : {'gaussian-window-centroid', 'first-moment-centroid', 'chief-ray'}
+        Required (no default). Declares how the Level-2 WCS detector positions
+        were defined: Gaussian-windowed centroids (e.g., SExtractor),
+        first-moment centroids, or reference chief-ray landing points (as in
+        geometric simulations or STPSF-origin fits). For centroid types, each
+        exposure's WCS offset vector ``c`` is measured once on its
+        ``ExposureSpec.wcs_epsf_grid`` to form the chief-ray projection
+        ``S = W o H`` shared by all spectral families; for ``'chief-ray'``,
+        ``c = 0``. PSF stamps are never shifted or renormalized by their sum,
+        and pixel geometric solid angles remain fixed.
+    wcs_gaussian_window_r50 : float or None
+        Gaussian window ``r50`` in native pixels (FWHM ``= 2 * r50``) for
+        ``'gaussian-window-centroid'``; ``None`` derives ``r50`` from the
+        profile itself. Passing a value with any other ``wcs_position_type``
+        (including ``'first-moment-centroid'``) raises ``ValueError``.
+    psf_transport_rank, psf_transport_tol, psf_transport_grid : numeric
+        SVD response-compression controls for static and transient families
+        (defaults ``None``, ``1e-4``, ``12``). They do not generate optical
+        PSFs, change physical field nodes, or set regularization. Requesting an
+        explicit rank does not certify that tolerance is met; callers must
+        still inspect the measured representation error.
+    products : sequence of str
+        Canonical output products to write (defaults include
+        ``photometric_weight``, ``whitening_kernels``, and ``difference_bias``;
+        ``delivered_difference_variance_mc`` enables ``n_mc=24`` full-frame
+        draws unless ``n_mc=0``, and ``detection_map`` costs one covariance
+        action per grid point).
+    whitening_check, background_whitening_check, background_mask_path : options
+        Whitening QC controls. ``whitening_check=False`` keeps operator QC
+        opt-in; ``background_whitening_check=True`` computes source-masked
+        background moments and unclipped lag correlations in mode 1 without
+        covariance actions. ``background_mask_path`` selects background pixels
+        where finite and ``> 0`` (opposite sign to ``ExposureSpec.extra_mask``;
+        otherwise built from fitted-scene MAD, source dilation, and a target
+        exclusion disk). The optional ``whitened_background_std`` product
+        enables the same channel plus its legacy clipped-scatter summary.
+    bias_cap, bias_cap_radius, n_mc, leverage_n_mc : options
+        Optional QC and Monte Carlo controls: ``bias_cap=False`` (when enabled,
+        ``bias_cap_radius=32`` samples 32 seeded positions in a local disk;
+        ``None`` sweeps the full tile), ``n_mc`` full-frame draws, and
+        ``leverage_n_mc=16`` on joint members.
+    detection_spacing : float
+        Positive finite complete-response detection grid step in native
+        detector pixels (default 0.25).
+    detection_half_width : float or None
+        Optional square half-width around the adopted position (multiple of
+        ``detection_spacing``; ``None`` covers the frame). Scores are pointwise
+        significances under the frozen fit and transform; searching many
+        correlated positions requires separate false-alarm calibration.
+    fitted_scene_bias_noise, bunit, published_mag, psf_broaden : options
+        Diagnostic and unit controls: ``fitted_scene_bias_noise=True``
+        propagates physical noise of the fitted-scene bias (deterministic
+        adjoint, beyond the paper); ``bunit`` sets the surface-brightness unit
+        (default ``'MJy/sr'``, the only unit converted to Jy and AB mag);
+        ``published_mag`` copies a reference magnitude into the summary;
+        ``psf_broaden`` adds test Gaussian sigma (native px) to PSF stamps.
+    cutout_margin, gpu, gpu_devices, allow_unconverged : options
+        Execution and output controls: ``cutout_margin`` trims the reported
+        science cutout to ``L - 2 * cutout_margin`` (default 0, outside-tile
+        cells masked); ``gpu=True`` runs fits on CuPy / GPU NUFFTs
+        (``gpu_devices`` applies only when ``gpu=True``);
+        ``allow_unconverged=True`` flags unconverged products instead of
+        raising ``solve.ConvergenceError`` and withholds ``fluxerr`` (zero-ridge
+        solution-map solves still always raise).
 
     Paper
     -----

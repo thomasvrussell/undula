@@ -1,86 +1,50 @@
-"""Exposure geometry on the shared plane.
+"""Exposure geometry and coordinate mappings onto the shared tangent plane.
 
-An exposure enters the estimator through the exact detector-to-plane map
-Gamma_e of Eq. "detector-to-shared" (paper Sec. 2): the plane position
-of every pixel centre, x_i = Gamma(u_i), and -- for the profile factor W
-of Eq. "static-centered-transfer" -- the map itself, through which the
-effective kernel is transported by composition with the FULL inverse map
-(Eq. "kernel-transport", an exact change of coordinates; the scene
-transforms as a density, Eq. "scene-transport").  The package evaluates
-that transport exactly: every sample of the detector-frame kernel is
-mapped through Gamma, with its own local area factor j(u) = |det D Gamma(u)|,
-and no Jacobian linearization enters anywhere (``undula.response``).  The
-paper's only approximation of the profile factor is its SVD compression
-(Eq. "static-transfer-compression").
+Each exposure enters via its exact detector-to-plane map ``Gamma_e``
+(Eq. "detector-to-shared", Sec. 2): pixel centers ``x_i = Gamma_e(u_i)`` and
+exact kernel transport through ``Gamma_e^{-1}`` with local area factor
+``j(u) = |det D Gamma_e(u)|`` (Eqs. "kernel-transport", "scene-transport",
+"static-centered-transfer"; SVD compression of Eq. "static-transfer-compression"
+is the only approximation).
 
-A mapping is any object with
+Mapping Protocol
+----------------
+Every mapping implements:
+- ``forward(u) -> x`` : ``(N, 2)`` detector pixels to shared-plane units.
+- ``inverse(x) -> u`` : inverse map (Newton iteration when nonlinear).
+- ``jacobian(u, step=FD_STEP) -> (N, 2, 2)`` : rows ``dx / du`` (4th-order
+  central differences when not analytic, relative error ``< 1e-9`` on NIRCam
+  SIP solutions at ``h = 0.25`` px).
+- ``area(u, step=FD_STEP) -> (N,)`` : ``|det D Gamma|``.
+- ``is_affine`` : ``True`` for exact affine maps (where
+  ``W(nu) = P(J^T nu)`` without distinct solid angles).
 
-    forward(u)  -> x      (N, 2) detector pixels -> (N, 2) plane units
-    inverse(x)  -> u      its inverse
-    jacobian(u, step=...) -> (N, 2, 2), rows d x / d u
-    area(u, step=...)     -> (N,) |det D Gamma|
-    is_affine             True when Gamma is affine (then the transport
-                          reduces EXACTLY to W(nu) = |det J| P(J^T nu))
+Concrete classes: `AffineMapping`, `DistortedMapping`, `WCSMapping` (built by
+``undula.io.wcs_geometry``), `ReferenceChiefRayMapping`, and container
+`ExposureGeometry`. Coordinates follow ``[:, 0] = x`` (columns) and
+``[:, 1] = y`` (rows), 0-based, with plane units in native science pixels.
 
-`AffineMapping` is exact; `DistortedMapping` composes a mapping with a
-displacement field on the plane (inverse by Newton iteration);
-`WCSMapping` composes an exposure WCS with the tile's plane WCS (built by
-``undula.io.wcs_geometry``).  For a non-affine map without an analytic
-derivative the Jacobian is the fourth-order central difference of the
-exact map, [8 (G(u+h) - G(u-h)) - (G(u+2h) - G(u-2h))] / (12 h), with
-step h = ``FD_STEP`` (the transport uses the stamp's own sample spacing,
-see ``undula.response``); its truncation error is (h^4 / 30) max|d^5
-Gamma| per entry and its rounding error about 1.5 eps_Gamma / h, where
-eps_Gamma is the evaluation precision of Gamma itself (about 1e-10 px
-for an astropy WCS round trip): below 1e-9 relative for the NIRCam SIP
-solutions at h = 0.25 px.
+WCS Position Types and Solid Angles
+-----------------------------------
+``wcs_position_type`` declares what detector coordinate ``eta`` the WCS maps
+to the sky (synthetic geometries default to ``'chief-ray'``; real WCS inputs
+have no default):
 
-`ExposureGeometry` is the container the solvers consume.  Coordinate
-conventions: plane positions are in native science-pixel units of the
-tile, positions[:, 0] = x pairs with image columns,
-positions[:, 1] = y with rows; detector positions likewise (x = column,
-y = row, 0-based) in the frame of the exposure's own detector (the frame
-of its ePSF grid, when it has one).
+- ``'gaussian-window-centroid'`` : WCS fitted to Gaussian-windowed centroids.
+- ``'first-moment-centroid'`` : WCS fitted to first-moment centroids.
+- ``'chief-ray'`` : WCS maps reference chief-ray landing points directly (as
+  in geometric simulations or STPSF-origin PSF fits).
 
-The WCS position type.  A WCS sends one detector position, eta, to the
-sky direction of a star whose reference chief ray lands at r (W: eta -> s).
-``wcs_position_type`` says what eta is:
-
-  "gaussian-window-centroid"  the WCS was fitted to Gaussian-windowed
-                              centroids of stars (SExtractor's windowed
-                              positions and the like)
-  "first-moment-centroid"     the WCS was fitted to first-moment centroids
-  "chief-ray"                 the WCS uses the reference chief-ray landing
-                              point itself, eta = r, as in a simulation
-                              whose WCS is computed from the geometry
-
-A WCS fitted by PSF fitting has no type of its own: it takes the type of
-the origin of the PSF model that was fitted, "chief-ray" for an STPSF
-model, whose origin is the reference chief-ray landing point, and the
-matching centroid type for an empirical PSF centred on its own centroid.
-
-Synthetic geometries (``ExposureGeometry(...)``, ``.affine``,
-``.distorted``) default to "chief-ray"; the level-2 interface
-(``undula.io``) has no default, since only whoever made the WCS can say
-what it uses.  PSF arrays stay anchored at the landing point r, and an
-array transfer is accepted only on a geometry of type "chief-ray".  A
-geometry on a centroid-type WCS is first composed with H: r -> eta = r + c,
-c being the WCS offset vector measured on the effective PSF of the WCS
-reference stars' spectral shape (`ReferenceChiefRayMapping`, built by
-``undula.io.level2.reference_chief_ray_geometry``): the map is then the
-reference chief-ray projection S = W o H, and the geometry's type reads
-"chief-ray".  ``undula.response.consistent_transfer`` only validates the
-match and moves no array.  Eqs. "detector-to-shared" and "detector-sample"
-take WCS and ePSF as exactly known, i.e. referring to the same point of
-the star's image: in the note's words, Gamma_e is built on S.
-
-The geometric solid angle (the note's Omega_geo, Figure 5: the sky solid
-angle whose reference chief rays land in a pixel) is the divisor of a
-surface-brightness kernel, kappa_i(r) = e_r(u_i - r) / Omega_geo,i
-(Figure 8).  A geometry on a real WCS gives it in steradians, so a fitted
-point-source amplitude is a flux density (MJy for an image in MJy/sr).  A
-synthetic geometry has no sky: it measures the solid angle by the pixel's
-area on the plane, and its amplitudes are in image units x plane units.
+PSF arrays stay anchored at the chief-ray landing point ``r`` and are accepted
+only on ``'chief-ray'`` geometries. Centroid-type WCS geometries are first
+composed with ``H: r -> r + c`` (`ReferenceChiefRayMapping`) using the WCS
+offset vector ``c`` measured on the reference stars' ePSF, yielding
+``S = W o H`` (Eqs. "detector-to-shared", "detector-sample"). Surface-brightness
+kernels divide by each receiving pixel's geometric solid angle ``Omega_geo,i``
+(steradians when spherical pixel footprints are supplied, as on ``WCSMapping``
+and in the level-2 workflow, giving flux densities such as MJy from MJy/sr;
+plane pixel area on synthetic geometries or mappings without a solid-angle
+callback).
 """
 from __future__ import annotations
 
@@ -469,6 +433,14 @@ class ReferenceChiefRayMapping(_Mapping):
     def forward(self, u):
         return self.base.forward(self.wcs_offset_vector.forward(_as_points(u)))
 
+    def _forward_lattice(self, x, y):
+        """Share the interpolation along each axis before applying the full WCS."""
+        from .preparation import WCSOffsetVector
+
+        if type(self.wcs_offset_vector) is WCSOffsetVector:
+            return self.base.forward(self.wcs_offset_vector._forward_lattice(x, y))
+        return self.forward(np.stack(np.meshgrid(x, y), axis=-1).reshape(-1, 2))
+
     def inverse(self, x):
         return self.wcs_offset_vector.inverse(self.base.inverse(x))
 
@@ -676,35 +648,75 @@ def _same_tangent_plane(a, b) -> bool:
         return False
 
 
-def _wcs_pixel_solid_angle(wcs, points):
-    """Native-pixel solid angles in sr, integrated on the celestial sphere.
+def _footprint_vectors(wcs, points, nodes, h):
+    """Yield ``(p1, m1, p2, m2)`` unit-vector stencils for each quadrature node.
 
-    The shared TAN plane's Jacobian is deliberately not used. Unit-vector
-    derivatives avoid RA wrap and the pole singularity; 3-by-3 Gauss-Legendre
-    quadrature integrates the angular Jacobian over each receiving pixel.
-    The derivative stencil is fourth order at 0.5 detector pixel. These are
-    numerical integration settings, not a replacement of local areas by an
-    average PIXAR value. Convergence assumes a smooth WCS.
+    Each 4-tuple evaluates ``(q + d, q - d, q + 2*d, q - 2*d)`` along one
+    detector axis.  A small calibration footprint fits in a single Astropy
+    call; larger footprints and custom WCS objects stream each stencil with
+    the same ``pixel_to_world`` call order.
+    """
+    axes = (np.array([h, 0.]), np.array([0., h]))
+
+    def stencil_sites():
+        for x in nodes:
+            for y in nodes:
+                q = points + [x / 2, y / 2]
+                for d in axes:
+                    yield (q + d, q - d, q + 2 * d, q - 2 * d)
+
+    def vectors(q):
+        # The high-level celestial coordinate respects the WCS world-axis order.
+        sky = wcs.pixel_to_world(q[:, 0], q[:, 1])
+        return np.asarray(sky.cartesian.xyz.value).T
+
+    if 0 < len(points) <= 512:
+        try:
+            from astropy.wcs import WCS
+        except ImportError:
+            pass
+        else:
+            if type(wcs) is WCS:
+                flat = [site for stencil in stencil_sites() for site in stencil]
+                batch = vectors(np.concatenate(flat)).reshape(-1, 4, len(points), 3)
+                for row in batch:
+                    yield (row[0], row[1], row[2], row[3])
+                return
+    for p1, m1, p2, m2 in stencil_sites():
+        yield (vectors(p1), vectors(m1), vectors(p2), vectors(m2))
+
+
+def _wcs_pixel_solid_angle(wcs, points):
+    """Integrate native pixel footprints on the celestial sphere from ``wcs`` (sr).
+
+    Unit-vector derivatives avoid RA wrap and the pole singularity. A
+    fourth-order stencil with a 0.5-pixel step estimates the derivatives.
+    3-by-3 Gauss-Legendre quadrature integrates the angular Jacobian over
+    each pixel. This assumes a smooth WCS and uses neither the shared TAN
+    plane's Jacobian nor a constant PIXAR value.
+
+    Using ``wcs`` directly without an offset map is exact for a chief-ray WCS
+    (eta = r, c = 0), as in simulations or WCS fits anchored at the STPSF origin.
+
+    For ``gaussian-window-centroid`` or ``first-moment-centroid``, using ``wcs``
+    directly skips the offset map ``H: r -> r + c(r)``. This omits both the
+    shift in where the WCS is sampled and the local stretch as c(r) varies
+    across a pixel. Across tested Roman WFI F106 and JWST NIRCam F090W
+    detectors (including full-detector corners), the relative solid-angle
+    error stayed < 0.01% for Roman WFI F106 and < 0.04% for JWST NIRCam F090W.
     """
     p = np.atleast_2d(np.asarray(points, float))
     t, w = np.polynomial.legendre.leggauss(3)
     result = np.zeros(len(p))
 
-    def vectors(q):
-        # The high-level celestial coordinate respects the WCS world-axis
-        # order. Raw all_pix2world outputs need not be (longitude, latitude).
-        sky = wcs.pixel_to_world(q[:, 0], q[:, 1])
-        return np.asarray(sky.cartesian.xyz.value).T
-
     h = 0.5
+    vectors = _footprint_vectors(wcs, p, t, h)
     for i in range(3):
         for j in range(3):
-            q = p + [t[i] / 2, t[j] / 2]
             derivatives = []
-            for d in ([h, 0.0], [0.0, h]):
-                d = np.asarray(d)
-                derivatives.append((8 * (vectors(q + d) - vectors(q - d))
-                                    - vectors(q + 2*d) + vectors(q - 2*d)) / (12*h))
+            for _ in range(2):
+                p1, m1, p2, m2 = next(vectors)
+                derivatives.append(((8 * (p1 - m1) - p2) + m2) / (12 * h))
             result += w[i] * w[j] / 4 * np.linalg.norm(np.cross(*derivatives), axis=1)
     if not np.all(np.isfinite(result)) or np.any(result <= 0):
         raise ValueError("WCS has nonpositive or nonfinite geometric solid angles")
@@ -712,59 +724,40 @@ def _wcs_pixel_solid_angle(wcs, points):
 
 
 class ExposureGeometry:
-    r"""Sample geometry of one exposure on the tile.
+    r"""Sample geometry and coordinate mapping of one exposure on the tile.
 
-    positions          : (Nsamp, 2) plane coordinates x_i = Gamma(u_i) of
-                         the exposure's pixel centres (native science-pixel
-                         units, tile frame), distortion included.
-    jacobian           : (2, 2) linear part d x / d u at the tile centre.
-                         A derived diagnostic: the response is evaluated
-                         by the exact transport, and ``jacobian`` enters
-                         only the affine case, where it is the map's exact
-                         linear part.
-    detector_positions : (Nsamp, 2) detector coordinates u_i of the pixel
-                         centres, in the frame of ``mapping`` (and of the
-                         exposure's ePSF grid).  Default: ``mapping.inverse
-                         (positions)`` when a mapping is given.
-    mapping            : REQUIRED, the exact detector-to-plane map Gamma of
-                         Eq. "detector-to-shared". An affine lattice declares
-                         AffineMapping explicitly; positions and one local
-                         Jacobian cannot declare a non-affine transport.
-    receiver_mask      : optional flat valid-pixel mask. False excludes an
-                         entire receiving measurement row, not any part of
-                         another row's kernel or source integration domain.
-                         Reporting coordinates and dimensions remain intact.
-    geometric_solid_angle : optional callable of detector coordinates u
-                         returning the geometric solid angle of a virtual
-                         pixel centred at u (the note's Omega_geo(u), Figure
-                         5), in steradians on a real WCS.  It is the divisor
-                         of a surface-brightness kernel and is independent
-                         of mapping.area, the transport Jacobian.  A
-                         WCSMapping supplies spherical pixel footprints in
-                         steradians by default.  A synthetic map without this
-                         callable has no sky and uses mapping.area, the
-                         pixel's area in plane units.
-    area_provenance    : optional metadata describing the geometric solid
-                         angles and their calibration; it never rescales pixels.
-    wcs_position_type  : one of ``WCS_POSITION_TYPES``: what detector
-                         position this geometry's map uses.
-                         Synthetic geometries (an affine or a distorted
-                         model map) default to "chief-ray", which a
-                         simulation's WCS is by construction.  A geometry on
-                         a real WCS (``mapping`` a `WCSMapping`) has no
-                         default and raises without it, as the level-2
-                         interface (``undula.io.level2.place_exposure``)
-                         does: only whoever made the WCS can declare its
-                         type.  Once the reference chief-ray projection is
-                         reconstructed (``mapping`` a
-                         `ReferenceChiefRayMapping`) the type is "chief-ray".
+    Construction inputs must remain immutable for the lifetime of this
+    geometry and any cached transfers/operators built from it; rebuild rather
+    than mutating an underlying WCS, mapping, or solid-angle callback.
 
-    Construction inputs are fixed for the lifetime of a geometry and its
-    response operators. Keep the mapping, WCS and state behind a callable
-    geometric_solid_angle unchanged; arbitrary caller callbacks cannot be copied
-    into immutable snapshots. After changing calibration or geometry,
-    rebuild the geometry and its transfers/operators rather than updating
-    a provider used by an existing cached expansion.
+    Parameters
+    ----------
+    positions : array-like, shape (Nsamp, 2)
+        Shared-plane pixel centers ``x_i = Gamma(u_i)`` in native science-pixel
+        units (distortion included).
+    jacobian : array-like, shape (2, 2), optional
+        Derived linear part ``dx / du`` at the tile center (diagnostic on
+        non-affine maps; exact linear part on affine maps).
+    detector_positions : array-like, shape (Nsamp, 2), optional
+        Detector pixel centers ``u_i`` in the frame of ``mapping`` and any ePSF
+        grid; defaults to ``mapping.inverse(positions)``.
+    mapping : _Mapping
+        Required exact detector-to-plane map ``Gamma_e`` (Eq.
+        "detector-to-shared"; affine lattices must pass `AffineMapping`).
+    wcs_position_type : str or None, optional
+        One of ``WCS_POSITION_TYPES``. Synthetic maps default to
+        ``'chief-ray'``; `WCSMapping` requires an explicit value (no default);
+        `ReferenceChiefRayMapping` yields ``'chief-ray'``.
+    geometric_solid_angle : callable or None, optional
+        Callable ``u -> Omega_geo(u)`` returning each receiving pixel's
+        geometric solid angle (steradians on a real WCS; supplied by
+        `WCSMapping` via spherical pixel footprints, independent of
+        ``mapping.area``). Synthetic maps fall back to ``mapping.area``.
+    area_provenance : dict or None, optional
+        Optional solid-angle provenance metadata (never rescales pixels).
+    receiver_mask : array-like of bool, optional
+        Flat valid-pixel mask excluding flagged receiver rows without altering
+        other rows' source integration domains or array dimensions.
 
     Paper
     -----

@@ -120,8 +120,8 @@ class ModeSet:
           returns      the retained set \mathcal F_L, the closed disc
                        |\bm\nu_{\bm k}| \le \nu_c   Eq. 9 (eq:modelist)
         """
-        KX, KY = self.kgrid
-        return np.hypot(KX, KY) <= self.cutoff * self.L + BAND_SLACK
+        k = np.arange(-self.kmax, self.kmax + 1)
+        return np.hypot(k[None, :], k[:, None]) <= self.cutoff * self.L + BAND_SLACK
 
     @property
     def freqs(self) -> tuple[np.ndarray, np.ndarray]:
@@ -133,8 +133,8 @@ class ModeSet:
         Sec. 2.2 (sec:finite-scene), A finite-dimensional Fourier representation.
           returns      \bm\nu_{\bm k} = \bm k/L on the storage grid   Eq. 9 (eq:modelist)
         """
-        KX, KY = self.kgrid
-        return KX / self.L, KY / self.L
+        axis = np.arange(-self.kmax, self.kmax + 1) / self.L
+        return np.meshgrid(axis, axis)
 
     @property
     def freqs_flat(self) -> np.ndarray:
@@ -147,8 +147,11 @@ class ModeSet:
           returns      the frequencies \bm\nu_\alpha, one row per grid entry (the
                        retained ones are those of \mathcal F_L)   Eq. 9 (eq:modelist)
         """
-        NUx, NUy = self.freqs
-        return np.stack([NUx.ravel(), NUy.ravel()], axis=1)
+        axis = np.arange(-self.kmax, self.kmax + 1) / self.L
+        grid = np.empty((self.side, self.side, 2))
+        grid[..., 0] = axis
+        grid[..., 1] = axis[:, None]
+        return grid.reshape(-1, 2)
 
     @property
     def n_band(self) -> int:

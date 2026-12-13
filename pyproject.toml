@@ -37,6 +37,7 @@ dev = ["pytest>=7.0", "pytest-cov", "ruff", "PyYAML>=6"]
 Homepage = "https://github.com/thomasvrussell/undula"
 
 [tool.setuptools.dynamic]
+# UNDULA 0.7.5 (2026-12-12)
 version = { attr = "undula.__version__" }
 
 [tool.setuptools.packages.find]

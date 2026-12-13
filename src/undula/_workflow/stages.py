@@ -392,10 +392,14 @@ def _photometry_rows(cfg, diff, S, tile, V, delivered_flat, positions, bias_flat
                 raise
         else:
             failed = [key for key, ok in prerequisites.items() if not ok]
-            reason = ("unconverged-scene-fit" if not fit_converged or not difference_converged
-                      else "unconverged-weight-solve" if not weight_converged
-                      else "unconverged-variance-action" if not variance_converged
-                      else "unconverged-fitted-scene-bias")
+            if not fit_converged or not difference_converged:
+                reason = "unconverged-scene-fit"
+            elif not weight_converged:
+                reason = "unconverged-weight-solve"
+            elif not variance_converged:
+                reason = "unconverged-variance-action"
+            else:
+                reason = "unconverged-fitted-scene-bias"
             zeta, retention = float("nan"), dict(
                 reason=reason, failed_prerequisites=failed, variance=var,
                 variance_info=variance_info, baseline_solve_summary=None)

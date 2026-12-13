@@ -1,155 +1,66 @@
-"""The local-stationary whitening of paper Sec. 5.5 and the products
-built on it: the PRODUCTION tier of the covariance-rooted operators.
+"""Local-stationary whitening of paper Sec. 5.5 and its diagnostics.
 
-The exact machinery applies the scene-independent covariance C of the
-native difference (Eq. "practical-background-covariance"; joint member
-C_J, Eq. "joint-background-covariance") through nested ridged solves
-and is the CERTIFICATION baseline (``undula.photometry``,
-``undula.exact_whitening``).  This module provides the production tier of
-Sec. 5.5: within overlapping windows the covariance is treated as
-stationary, with a window kernel varrho_n sampled DETERMINISTICALLY
-from exact covariance columns C e_l (`sample_window_kernels`; no Monte
-Carlo enters any frozen operator). Ensemble estimates serve only to validate
-the operator. The covariance component is chosen upstream and the kernel
-is never measured from the data, so the scene cannot contaminate it.
+Implements the production local-stationary approximation to exact
+scene-independent whitening (cf. ``undula.photometry`` and
+``undula.exact_whitening``). Within overlapping windows, the background
+covariance ``C`` (Eq. "practical-background-covariance"; ``C_J`` for a joint
+member, Eq. "joint-background-covariance") is treated as stationary with
+window kernels ``varrho_n`` sampled deterministically from exact covariance
+columns ``C e_l`` (`sample_window_kernels`). No Monte Carlo realization or
+empirical scene measurement enters any frozen operator; ensemble estimates
+are for validation only.
 
-Both constructions share every function here.  The paper writes the
-construction label oslash of Section 5 on each object (varrho_{oslash,n},
-Lambda_{oslash,n}, V-bullet_oslash, D-bullet_oslash, script-E_oslash):
-omitted for the reference-only construction, J for the joint one, whose
-kernels come from C_J.  The docstrings below drop it.
+Both reference-only and joint constructions share every function here (the
+paper's construction label ``oslash`` is omitted in docstrings below). Each
+downstream product applies one frozen operator consistently to data,
+templates, and normalization (one-map consistency). Production photometry
+lives in ``undula.photometry.support_weight`` (Sec. 5.6), and detection
+scoring lives in ``undula.detection``.
 
-Products:
-
-* `WhiteningTransform` / `delivered_difference` -- the adopted whitening
-  transformation V-bullet of Eq. "adopted-whitening-action" (actions
-  W3 / W4 of Table 1): the window transforms U_n of Eq.
-  "ideal-local-whitener-action", blended by Eq.
-  "ideal-local-whitener-blend", with Scatter/Gather around them; its
-  adjoint is Eq. "adopted-whitening-adjoint" (W5 / W6) and the
-  delivered difference D-bullet Eq. "delivered-difference".  Built from
-  the SCENE-INDEPENDENT component only (Eq.
-  "practical-background-whitening"), so a physical-component kernel set
-  is refused.
-* `IdentityTransform` -- the identity science-side transformation V = I
-  of the workflow's second mode (``science_side_transformation =
-  "identity"``, an implementation option beside the paper's flow): the
-  native difference is then the delivered difference.  It has the
-  ``apply`` / ``adjoint`` interface of `WhiteningTransform`, whose
-  ``name`` is "scene-independent-whitening" (``SCIENCE_SIDE_TRANSFORMATIONS``).
-* `whitening_residual` -- the whitening check of Sec. 6.2, Eq.
-  "wc-whitening-error", with the ORIGINAL covariance action;
-  `whitening_check` runs it at a fixed pixel sample (window interiors,
-  seams, mask edges, frame edges, the transient) for the workflow,
-  holding as many pixels per class as asked when the frame has them and
-  saying why not otherwise.
-Detection imagery lives in ``undula.detection``; it has a distinct score
-contract and reuses the adopted science-side transform.
-
-One-map consistency is the contract of the module: each product applies
-ONE frozen operator to its data, template and normalisation alike.  The
-paper's photometric weight is ``undula.photometry.support_weight``
-(Sec. 5.6); the superseded stationary-kernel routes were removed.
-
-Geometry (Sec. 5.5, Eqs. "retained-lags" and "window-parameters";
-`WindowTiling`).  xi_c is the finite correlation range of C:
-`sample_window_kernels` reads it off the exact columns C e_l it
-computes -- first the column at the valid pixel nearest the frame
-centre, then every probe column of every window -- each column giving
-the smallest Chebyshev lag r = max(|xi_x|, |xi_y|) >= 1 beyond which
-the column keeps at most ``xi_c_leakage`` (`XI_C_LEAKAGE` = 1e-2) of
-its absolute mass on valid pixels (the leakage rule).  The largest
-range over the columns wins, so columns at frame edges and next to
-masks count; when it exceeds the range the tiling was built with, the
-tiling is rebuilt and the windows re-probed (at most `MAX_REPROBES`
-times, every round recorded).  The columns the rule reads are solved at
-a tolerance of at most a tenth of ``xi_c_fraction`` (`XI_C_FRACTION` =
-3e-3).  The window side is
-w = min(max(window_min, 4 xi_c), max(ny, nx)), with ``window_min`` =
-`WINDOW_MIN` = 64 (a package choice for locality) and the factor
-`MIN_WINDOW_PER_RANGE` = 4 (a side of at least 4 xi_c keeps the stride
-at least w / 2, so at most two windows overlap along an axis), and the
-stride is the largest admissible,
-s = w - 2 xi_c; along an axis shorter than w the sweep places one
-window, so a frame smaller than the window is one window.  A GIVEN
-window whose stride falls below 2 xi_c with more than one window along
-an axis is warned about; a given window with w < 2 xi_c + 1, and a
-frame smaller than 2 xi_c + 1 pixels on a side, are refused.  Square
-windows are swept from the frame corner with the smallest coordinates
-at stride s, stopping along each direction at the first window that
-covers the last frame pixel, and clipped to the frame, so a window W_n
-is in general rectangular (h_n x w_n).  The padded grid of the window
-transforms has side p = w + xi_c.  The INTERIOR BOX of a window is the
-set of its pixels of depth t_n(l) >= xi_c (the local-stationary note's
-depth, Eq. wdepth, and its "interior guide"): the positions whose whole
-lag square stays inside the window.
-
-Range record.  Per window `WindowKernels` records the share
-of its probe columns' absolute mass that lies beyond xi_c -- the
-covariance Eq. "lag-truncation" drops -- the range its columns read and
-the probing rounds (`WindowKernels.range_record`); one crude warning names the
-windows whose share exceeds `BEYOND_RANGE_SHARE_MAX` = 0.10.  The quality
-control of the truncation is the Sec. 6.2 check (`whitening_check`).
-
-Construction (PRODUCTION, `sample_window_kernels`).  Per window the
-sampled kernel varrho_n^diamond of Eq. "sampled-kernel" is
-read off exact covariance columns C e_l (actions W1 / W2 of Table 1;
-with ``batch_probes=False``; the default grouped route is below) at
-the probe pixels -- by default ONE probe, the valid pixel nearest the
-centre of the interior box -- averaging at each lag xi only the pairs
-(l, l + xi) with both pixels valid and inside W_n (the eligible pairs
-Q_n(xi) of Eq. "local-frozen-kernel"), with its own count |S_n(xi)|,
-and symmetrised into varrho_n^square; every lag of the square is
-retained, with no radial taper.  A lag counts as covered when it has a
-sampled pair at xi OR at -xi: the pair sampled at -xi from probe l is
-the pair (l - xi, l) of lag xi, an element of Q_n(xi) read from the
-other column by the symmetry of C, so the symmetrisation of Eq.
-"sampled-kernel" gives the lag that value (counted in
-``WindowKernels.mirror_lags``).  While a lag that has an
-eligible pair in W_n is not covered, probes are added: each is the
-valid pixel of W_n (interior box or rim) that covers the most uncovered
-lags, ties going to the fixed candidate order (box centre, box lattice,
-then the rim by decreasing depth); at most ``MAX_ADDED_PROBES`` = 8 are
-added per window.  A lag is MISSING only when Q_n(xi) is empty -- then
-Q_n(-xi) is empty too, so a missing lag never has a mirror -- or when
-the cap left it uncovered (recorded in ``WindowKernels.capped_lags`` and
-warned about); the fill step of the completion map K_n of Eq.
-"corrected-kernel" takes it from the nearest window whose kernel has it
-(counted in ``WindowKernels.supplied_lags``); a window with no valid pixel
-takes the whole kernel of the nearest probed window.  With
-``batch_probes=False``, one covariance action per pixel whose column is
-used (each column is computed once per call).  By default
-(``batch_probes=True``) the windows' first probes share grouped
-multi-impulse actions and each column is read inside a cell around its
-impulse, exact only under Eq. "lag-truncation"; an inferred range first
-takes a pilot round of eight columns.  No draw anywhere.
-
-Positivity.  The padded spectrum Lambda_n of Eq.
-"ideal-local-whitener-action" is real (even kernel) but not necessarily
-positive.  Eq. "corrected-kernel" states the rule: raise only the
-zero-lag entry, when needed to make the padded spectrum strictly
-positive.  The recipe is the local-stationary note's Eq. recipe-floor:
-d_n = max{0, tau_n - min_k Lambda^raw_n[k]} with tau_n = 1e-4 max_k
-Lambda^raw_n[k]; the margin tau_n is a numerical safeguard for the
-reciprocal square root, applied also to a spectrum that is positive but
-below the margin.  `WindowKernels` records the raw minimum,
-tau_n and d_n of every window.
-
-Blend.  The window outputs are combined with the profile of Eq.
-"local-blend-profile": the product of two one-dimensional
-cos^2[pi (|x| - b/2)_+ / (w - b)] profiles of the nominal window,
-b = (2 s - w)_+, sampled at the pixel centres, normalised across
-windows (Eq. "ideal-local-whitener-blend").
+Main Components
+---------------
+- `WindowTiling` / `sample_window_kernels` / `WindowKernels` :
+  Window layout (Eqs. "retained-lags" and "window-parameters") and
+  deterministic kernel probing (Eqs. "local-frozen-kernel",
+  "sampled-kernel", "corrected-kernel"). Automatic range inference reads
+  ``xi_c`` via the ``xi_c_leakage`` (1e-2) mass rule with re-probing up to
+  `MAX_REPROBES` rounds, sizes windows as
+  ``w = min(max(window_min, 4 * xi_c), max(ny, nx))`` with stride
+  ``s = w - 2 * xi_c`` and padded FFT side ``p = w + xi_c``, and defines
+  each window's interior box by edge depth ``t_n(l) >= xi_c``. Positivity
+  raises only the zero-lag entry by
+  ``d_n = max(0, tau_n - min_k Lambda^raw_n[k])`` with floor
+  ``tau_n = 1e-4 * max_k Lambda^raw_n[k]``.
+- `WhiteningTransform` / `delivered_difference` :
+  Adopted whitening map ``V-bullet`` (Eq. "adopted-whitening-action", actions
+  W3/W4 of Table 1), its adjoint (Eq. "adopted-whitening-adjoint", W5/W6),
+  and delivered difference ``D-bullet`` (Eq. "delivered-difference").
+  Combines per-window FFT filters (Eq. "ideal-local-whitener-action") with
+  normalized ``cos^2`` blend weights (Eqs. "local-blend-profile",
+  "ideal-local-whitener-blend"). Accepts scene-independent kernels only
+  (Eq. "practical-background-whitening").
+- `IdentityTransform` :
+  Identity science-side transformation ``V = I`` (workflow mode 2,
+  ``science_side_transformation='identity'``), matching the
+  ``apply`` / ``adjoint`` interface of `WhiteningTransform`
+  (``name='scene-independent-whitening'``; ``SCIENCE_SIDE_TRANSFORMATIONS``).
+- `whitening_residual` / `whitening_check` :
+  Sec. 6.2 operator quality check (Eq. "wc-whitening-error") evaluated
+  against the exact covariance action across sampled pixel classes (window
+  interiors, seams, mask edges, frame edges, transient).
 """
 from __future__ import annotations
 
 import json
 import logging
+import threading
+from copy import copy
 
 import numpy as np
 
 from .difference import DifferenceResult
 from .exact_whitening import _scene_independent_covariance
+from .operators import _cpu_map
 from .reference import _to_host
 
 
@@ -558,98 +469,84 @@ def kernel_spectrum(kernel, size, beta=1e-4):
 
 
 class WindowKernels:
-    r"""Sampled window kernels of one difference product on the
-    window tiling of the paper's Sec. 5.5: the kernels varrho_n of Eq.
-    "local-frozen-kernel", as sampled by Eq. "sampled-kernel".
+    r"""Sampled per-window covariance kernels on a `WindowTiling` (paper Sec. 5.5).
+
+    Stores the uncorrected symmetrized kernels ``varrho_n^square`` on the
+    retained lag square (Eqs. "local-frozen-kernel", "sampled-kernel") with
+    missing lags filled from neighboring windows. Zero-lag positivity
+    correction (``varrho_n-hat``, Eq. "corrected-kernel") and spectra
+    (``Lambda_n``, Eq. "ideal-local-whitener-action") are provided by
+    `corrected_kernels` and `spectrum`.
 
     Attributes
     ----------
-    component : 'scene-independent' (the scene-independent C) or 'physical'.
-    tiling    : the `WindowTiling`: windows W_n, interior boxes and
-                blend weights.
-    window, xi_c, stride, origins, sizes, shape : read through from the
-                tiling; ``m`` and ``r_max`` are former names of xi_c.
-    xi_c_source : 'inferred' (read off the covariance columns by
-                `sample_window_kernels`) or 'given'.
-    xi_c_fraction : the ``xi_c_fraction`` of the probing call, which bounds
-                the probe-solve tolerance and sets the grouped-probe warning,
-                not the range (the range is read by the leakage rule,
-                `XI_C_LEAKAGE`); None when not recorded.
-    xi_c_probe : (row, col) of the column whose range set xi_c (the first
-                column computed with that range; the frame-centre column
-                when it has it), or None when xi_c was given.
-    kernels   : (n_win, 2 xi_c + 1, 2 xi_c + 1) the symmetrised sampled
-                kernels varrho_n^square on the retained lags L of Eq.
-                "retained-lags" (Eq. "sampled-kernel"), every lag of the
-                square retained, no taper, the variance at lag 0.  These
-                are the UNCORRECTED kernels; the zero-lag increase is
-                applied by `spectrum` and `corrected_kernels`.
-    counts    : (n_win, 2 xi_c + 1, 2 xi_c + 1) sampled-pair counts
-                |S_n(xi)| at each lag (probe estimator), or None.
-    probes    : per window, the probe pixels (list of (row, col)) the
-                kernel was sampled at; None for the ensemble estimator.
-    supplied_lags : (n_win,) the MISSING lags of each window -- no
-                sampled pair at xi or at -xi, because Q_n(xi) is empty or
-                the probe cap was reached -- filled from another window's
-                kernel (the fill step of K_n, Eq. "corrected-kernel");
-                (2 xi_c + 1)^2 for a window with no valid pixel, which
-                takes the whole kernel of the nearest probed window.
-    mirror_lags : (n_win,) lags sampled only at -xi: covered, not missing;
-                the symmetrisation of Eq. "sampled-kernel" gives them the
-                value of the mirror lag.
-    capped_lags : (n_win,) lags that had an eligible pair in W_n but were
-                left unsampled because the probe cap was reached; zero
-                normally.
-    column_range : (n_win,) the correlation range the leakage rule reads
-                from the window's probe columns (the largest over them;
-                -1 where the window has no probe).  With a given xi_c it
-                is recorded only.
-    beyond_range_share : (n_win,) the share of the absolute mass of the
-                window's probe columns, sum_{l'} |(C e_l)_{l'}| over the
-                valid pixels, that lies at Chebyshev lag > xi_c from l --
-                the covariance Eq. "lag-truncation" drops (the largest
-                over the window's probe columns; it contains the columns'
-                small conjugate-gradient error); NaN where no column was
-                probed.  One crude warning fires when a share exceeds
-                ``beyond_range_share_max``.
-    beyond_range_share_max : the warning limit applied (None when not
-                recorded).
-    beyond_range : (n_win,) the largest single entry beyond xi_c in the
-                window's probe columns relative to the column's zero lag,
-                |(C e_l)_{l'}| / (C e_l)_l; recorded only (no warning
-                fires on it).  NaN where no column was probed.
-    probe_rounds : one dict per probing round: the range the round's
-                tiling was built with (``xi_c``), ``window``, ``stride``,
-                ``windows``, the largest range read from every column
-                computed so far (``range_read``) and the
-                round's ``covariance_actions``; a second round means the
-                windows were re-probed at a larger range.  Empty when not
-                recorded.
-    valid_pixels : number of valid science pixels in each window; -1 if not recorded.
-    total_valid_pixels : valid science-pixel count for the full frame, or None.
-    range_settled : True for a successfully inferred range. Historical files can store
-                False when the re-probe limit stopped the rule while
-                the columns still read a larger range than xi_c. Current
-                automatic probing raises rather than returning such a result.
-    probe_tol : the tolerance the probe columns were solved at (None when
-                not recorded).
-    source    : 'probe' (deterministic) or 'ensemble'.
-    space     : 'native' (the native difference) or 'transformed' (a
-                kernel set of the delivered difference built by the
-                caller; the package does not probe one).
-    pad       : the padded grid side p = w + xi_c of Sec. 5.5.
-    raw_spectrum_min, threshold, zero_lag_increase :
-                (n_win,) the raw spectral minimum min_k Lambda^raw_n,
-                tau_n and d_n of the zero-lag correction (rule: Eq.
-                "corrected-kernel"; the margin tau_n is a numerical
-                safeguard for the reciprocal square root, applied also to
-                a positive spectrum below it).
-
-    Paper notation (Sec. 5.5): kernels = varrho_n^square with the
-    missing lags filled (the first step of K_n), `corrected_kernels` =
-    varrho_n-hat of Eq. "corrected-kernel", `spectrum` = Lambda_n of Eq.
-    "ideal-local-whitener-action", and the probe pixels of
-    `sample_window_kernels` realize the sets S_n(xi) of Eq. "sampled-kernel".
+    component : {'scene-independent', 'physical', 'mixed'}
+        Covariance component represented (only ``'scene-independent'`` is
+        accepted by production whitening).
+    tiling : WindowTiling
+        Window layout, interior boxes, and blend weights; ``window``, ``xi_c``,
+        ``stride``, ``origins``, ``sizes``, and ``shape`` read through from it
+        (``m`` and ``r_max`` are former aliases for ``xi_c``).
+    kernels : ndarray, shape (n_win, 2*xi_c + 1, 2*xi_c + 1)
+        Uncorrected, symmetrized lag kernels on the full retained lag square
+        (no radial taper, variance at lag 0).
+    counts : ndarray or None
+        Per-lag sampled pair counts ``|S_n(xi)|`` for probe estimates, or
+        ``None``.
+    probes : list of list of tuple or None
+        Probe pixel ``(row, col)`` lists per window (``None`` for ensemble
+        estimates).
+    supplied_lags, mirror_lags, capped_lags : ndarray, shape (n_win,)
+        Per-window lag counts: lags filled from another window (full square
+        for an empty window), lags covered via mirror symmetry at ``-xi``, and
+        eligible lags left uncovered by the probe cap (normally zero).
+    xi_c_source : {'inferred', 'given'}
+        Whether ``xi_c`` was inferred from covariance columns or supplied.
+    xi_c_fraction : float or None
+        Tolerance/crosstalk reference fraction from the probing call (not the
+        range rule, which uses ``XI_C_LEAKAGE``).
+    xi_c_probe : tuple of int or None
+        ``(row, col)`` of the first column attaining ``xi_c``, or ``None``
+        when ``xi_c`` was given.
+    column_range : ndarray, shape (n_win,)
+        Largest leakage-rule range read from each window's probe columns
+        (``-1`` if unprobed).
+    beyond_range_share, beyond_range : ndarray, shape (n_win,)
+        Per-window maximum fraction of valid-pixel absolute column mass beyond
+        ``xi_c`` (warns above ``beyond_range_share_max``) and maximum single
+        out-of-range entry relative to lag 0 (recorded only); ``NaN`` if
+        unprobed.
+    beyond_range_share_max : float or None
+        Warning limit applied to ``beyond_range_share``.
+    probe_rounds : list of dict
+        Per-round tiling and range history (``xi_c``, ``window``, ``stride``,
+        ``windows``, ``range_read``, ``covariance_actions``).
+    crosstalk_bound : float or None
+        Post-hoc tail estimate for the final layout request. Eight times the
+        largest absolute entry of the singly probed centre column on valid
+        pixels at Chebyshev lag ``>= probe_spacing - xi_c``, divided by its
+        zero lag. The factor eight is heuristic. This estimate cannot bound
+        all non-stationary columns or iterative CG solve error. It is zero
+        for singleton groups only or an empty tail, and ``None`` with batching
+        disabled. The grouped-probe warning uses ``batch_check``.
+    valid_pixels, total_valid_pixels : ndarray, int or None
+        Valid science pixel count per window (``-1`` if unrecorded) and across
+        the full frame.
+    range_settled : bool
+        ``True`` when range inference converged (historical files may store
+        ``False``; current automatic probing raises instead).
+    probe_tol : float or None
+        Solver tolerance used for probe columns.
+    source : {'probe', 'ensemble'}
+        Deterministic column probing or validation-only ensemble estimate.
+    space : {'native', 'transformed'}
+        Difference space represented (``'native'`` for probed kernels).
+    pad : int
+        Padded FFT grid side ``p = w + xi_c``.
+    raw_spectrum_min, threshold, zero_lag_increase : ndarray, shape (n_win,)
+        Raw spectral minimum ``min_k Lambda^raw_n``, floor
+        ``tau_n = THRESHOLD_FRACTION * max_k Lambda^raw_n``, and zero-lag
+        shift ``d_n = max(0, tau_n - min_k Lambda^raw_n)``.
 
     Paper
     -----
@@ -669,11 +566,10 @@ class WindowKernels:
       pad         \mathsf p=\mathsf w+\xi_{\rm c}                  Sec. 5.5
       corrected_kernels  \widehat\varrho_{\oslash,n}               Eq. 144 (eq:corrected-kernel)
       spectrum    \Lambda_{\oslash,n}                   Eq. 139 (eq:ideal-local-whitener-action)
-    Companion note: the local-stationary note, Eq. recipe-floor: raw_spectrum_min,
-      threshold and zero_lag_increase are min_k Lambda^raw_n, tau_n = beta max_k Lambda^raw_n
-      (beta = THRESHOLD_FRACTION = 1e-4) and d_n = max{0, tau_n - min_k Lambda^raw_n}; the
-      margin tau_n is a numerical safeguard for the reciprocal square root, applied also to a
-      spectrum that is positive but below it.
+    Zero-lag spectral floor: raw_spectrum_min, threshold and zero_lag_increase are
+      min_k Lambda^raw_n, tau_n = beta max_k Lambda^raw_n (beta = THRESHOLD_FRACTION = 1e-4)
+      and d_n = max{0, tau_n - min_k Lambda^raw_n}; the margin tau_n safeguards the
+      reciprocal square root even when the raw spectrum is positive but below tau_n.
     Beyond the paper: the correlation-range record (xi_c_source, xi_c_fraction, xi_c_probe,
       column_range, beyond_range_share, beyond_range_share_max, beyond_range, probe_rounds,
       range_settled, probe_tol), the counts mirror_lags and capped_lags
@@ -1012,28 +908,38 @@ def _nearest_valid(valid_img, row, col, r_lo=0, r_hi=None, c_lo=0, c_hi=None):
     return (int(rr[j] + r_lo), int(cc[j] + c_lo))
 
 
-def _shifted(win, dy, dx):
-    """out[y, x] = win[y + dy, x + dx] inside the array, False outside."""
-    h, w = win.shape
-    out = np.zeros_like(win)
-    ys, ye = max(0, -dy), min(h, h - dy)
-    xs, xe = max(0, -dx), min(w, w - dx)
-    if ys < ye and xs < xe:
-        out[ys:ye, xs:xe] = win[ys + dy:ye + dy, xs + dx:xe + dx]
-    return out
-
-
 def _eligible_lags(win, xi_c):
-    """(2 xi_c + 1)^2 boolean: lag xi has an eligible pair in the window,
-    i.e. Q_n(xi) of Eq. "local-frozen-kernel" is nonempty (both pixels
-    valid and inside W_n); ``win`` is the window's validity array."""
-    lag_side = 2 * xi_c + 1
-    if win.all():
-        return np.ones((lag_side, lag_side), bool)
-    out = np.zeros((lag_side, lag_side), bool)
-    for dy in range(-xi_c, xi_c + 1):
-        for dx in range(-xi_c, xi_c + 1):
-            out[dy + xi_c, dx + xi_c] = bool((win & _shifted(win, dy, dx)).any())
+    """Support of the valid-pair counts Q_n(xi) in the lag square.
+
+    Each missing pixel can remove at most two pairs at a fixed lag.
+    Otherwise compute the intersections in parallel over all pixels as
+    bit operations. Padding each row prevents a shift from wrapping to
+    the next row. Opposite lags have exactly the same count.
+    """
+    height, width = win.shape
+    side = 2 * xi_c + 1
+    missing = win.size - np.count_nonzero(win)
+    overlap = max(0, height - xi_c) * max(0, width - xi_c)
+    # Pigeonhole early-exit: each masked pixel cancels at most 2 pairs at any
+    # fixed lag (as receiver or partner), so 2 * missing < overlap guarantees
+    # every lag in [-xi_c, xi_c]^2 has at least one valid pair.
+    if 2 * missing < overlap:
+        return np.ones((side, side), bool)
+    out = np.zeros((side, side), bool)
+    if missing == win.size:
+        return out
+    # Pack the 2D mask into one Python big-int with xi_c zero columns appended
+    # on the right so a 1D bit-shift never wraps across rows; bits & (bits >> shift)
+    # tests all valid pairs at lag (dy, dx) in parallel.
+    padded = np.pad(win, ((0, 0), (0, xi_c)))
+    bits = int.from_bytes(np.packbits(padded, bitorder="little"), "little")
+    reach = min(xi_c, width - 1)
+    for dy in range(min(height, xi_c + 1)):
+        for dx in range(-reach if dy else 0, reach + 1):
+            shift = int(dy * padded.shape[1] + dx)
+            pair = bool(bits & (bits >> shift))
+            out[xi_c + dy, xi_c + dx] = pair
+            out[xi_c - dy, xi_c - dx] = pair
     return out
 
 
@@ -1079,10 +985,21 @@ def _coverage_gain(win, need, xi_c):
     """Per window position, the number of uncovered lag pairs {xi, -xi}
     (``need``, symmetric) that a probe there would sample."""
     gain = np.zeros(win.shape, int)
-    for dy, dx in np.argwhere(need) - xi_c:
-        if dy < 0 or (dy == 0 and dx < 0):
-            continue                                   # one lag per pair
-        gain += _shifted(win, dy, dx) | _shifted(win, -dy, -dx)
+    if win.size == 0:
+        return gain
+    offsets = np.argwhere(need) - xi_c
+    dy, dx = offsets.T
+    offsets = offsets[(dy > 0) | ((dy == 0) & (dx >= 0))]
+    # Zero-pad by xi_c so sliding_window_view[xi_c + dy, xi_c + dx] aligns each
+    # pixel with its +lag partner (and [xi_c - dy, xi_c - dx] with -lag).
+    # Chunk offsets to (1 << 20) // win.size (~1 MiB per boolean array) to cap
+    # peak memory while counting each symmetric lag pair {xi, -xi} once.
+    windows = np.lib.stride_tricks.sliding_window_view(np.pad(win, xi_c), win.shape)
+    count = max(1, (1 << 20) // win.size)
+    for start in range(0, len(offsets), count):
+        dy, dx = offsets[start:start + count].T
+        pairs = windows[xi_c + dy, xi_c + dx] | windows[xi_c - dy, xi_c - dx]
+        gain += pairs.sum(axis=0)
     return np.where(win, gain, 0)
 
 
@@ -1247,6 +1164,17 @@ class _Columns:
         apply_many = getattr(self.cov, "apply_many", None)
         if not _covariance_batch():
             apply_many = None
+        if (check is not None and groups[0] == [check] and apply_many is None
+                and self.cell.get(check) is None):
+            # No other impulse can contribute to an isolated centre check.
+            # Reuse its full scalar column only for the native covariance.
+            from .photometry import SceneIndependentDifferenceCovariance
+
+            if type(self.cov) is SceneIndependentDifferenceCovariance:
+                full = self.store[check]
+                if abs(full[check]) > 0 and np.isfinite(full).all():
+                    self._batch_check(check, full, check_lag)
+                    groups.pop(0)
         ny, nx = self.shape
         for s in range(0, len(groups), 4):
             chunk = groups[s:s + 4]
@@ -1576,179 +1504,115 @@ def sample_window_kernels(diff: DifferenceResult, window=None, n_probe=1,
                     batch_probes=True, xi_c_leakage=XI_C_LEAKAGE,
                     probe_spacing_ratio=PROBE_SPACING_RATIO,
                     transient_exclusion_radius=None) -> WindowKernels:
-    r"""DETERMINISTIC window kernels from exact covariance columns --
-    the production route (no Monte Carlo enters any frozen operator),
-    following paper Sec. 5.5.
+    r"""Estimate deterministic per-window covariance kernels from exact columns.
 
-    Correlation range.  With ``xi_c=None`` the correlation range of C is
-    read off the exact columns C e_l this
-    call computes (each a full-frame vector with ``batch_probes=False``;
-    by default the grouped columns are read inside their cells, see
-    ``batch_probes``): a column reads the smallest
-    Chebyshev lag r = max(|xi_x|, |xi_y|) >= 1 beyond which it keeps at most
-    ``xi_c_leakage`` (`XI_C_LEAKAGE` = 1e-2) of its absolute mass on valid
-    pixels.  The
-    first column is the one at the valid pixel nearest the frame centre;
-    the windows are laid out from its range and probed, and xi_c is the
-    LARGEST range over every column computed, so columns at frame edges
-    and next to masks count.  When that range exceeds the one the tiling
-    was built with, the tiling is rebuilt at the larger range and the
-    windows are re-probed (columns already computed are reused), at most
-    ``max_reprobes`` (`MAX_REPROBES` = 2) times; every round is recorded
-    (``WindowKernels.probe_rounds``), and a range still growing at the limit is
-    refused with `RangeConvergenceError` and its complete probe history.
-    ``xi_c_fraction`` (`XI_C_FRACTION` = 3e-3) no longer sets the range; it
-    bounds the probe-solve tolerance and the grouped-probe crosstalk warning.
-    Passing a fixed larger range retains weaker extended structure (though
-    distant frame-edge correlations and whitening departures can still remain).
-    The columns the rule reads are solved at ``tol`` <=
-    ``xi_c_fraction`` / 10 (``tol=None`` gives exactly that; a larger
-    ``tol`` is tightened with a warning), so their solve error cannot
-    extend the range.  A given ``xi_c`` is used as is (``xi_c_source=
-    'given'``, ``tol`` as given): nothing is re-probed, and the ranges the
-    columns read are only recorded.
+    Samples exact columns ``C e_l`` of the native difference covariance on each
+    window of the tiling (paper Sec. 5.5). No Monte Carlo realization enters
+    the resulting frozen whitening operator.
 
-    Windows (Eq. "window-parameters").  The window side is ``window``
-    when given, else w = min(max(``window_min``,
-    4 xi_c), max(ny, nx)), with ``window_min`` = `WINDOW_MIN` = 64 by
-    default (a package choice for locality) and the factor
-    `MIN_WINDOW_PER_RANGE` = 4: a side of at least 4 xi_c keeps the stride
-    at least w / 2, so at most two windows overlap along an axis, whereas
-    the paper's minimum 2 xi_c + 1 would shrink the stride to a few pixels
-    as xi_c approaches w / 2; the cap at the frame side gives a frame
-    smaller than the window one window per axis.  The stride is the
-    largest admissible, s = w - 2 xi_c; xi_c = 16 gives the 64 / 16 / 32
-    layout.  A GIVEN window is refused when w < 2 xi_c + 1, and warned
-    about when its stride falls below 2 xi_c with more than one window
-    along an axis (the sweep then needs many windows); the automatic side
-    cannot produce such a stride on an unclipped square layout. A
-    rectangular frame may clip the window on its shorter axis; the
-    frame cap also overrides the factor-four sizing preference. A frame
-    smaller than 2 xi_c + 1 pixels
-    on a side cannot hold one complete lag square and is refused (Sec.
-    5.5), whether xi_c is given, inferred or grown by a re-probe.
+    Parameters
+    ----------
+    diff : DifferenceResult
+        Native difference frame supplying the valid-pixel mask and covariance.
+    window : int or None, optional
+        Nominal window side ``w`` in pixels. When ``None``, chosen as
+        ``min(max(window_min, 4 * xi_c), max(ny, nx))`` with stride
+        ``s = w - 2 * xi_c`` (Eq. "window-parameters"). Raises ``ValueError``
+        if ``window < 2 * xi_c + 1`` or if either frame axis is shorter than
+        ``2 * xi_c + 1``; warns when a manual window gives ``stride < 2 * xi_c``
+        with multiple windows.
+    n_probe : int, default 1
+        Initial probe count per window (valid pixel nearest the interior-box
+        center, then box lattice, falling back to the rim if masked). Extra
+        probes are added up to ``max_added_probes`` to cover remaining eligible
+        lags.
+    tol : float or None, default None
+        Relative solver tolerance for covariance actions. When ``xi_c`` is
+        inferred, defaults to ``xi_c_fraction / 10`` and tightens any looser
+        value with a warning so solve error does not inflate the range.
+    maxiter : int, default 1500
+        Outer iteration control for covariance solves (nested solution-map
+        solves receive at least the fit's ``SceneFitConfig.maxiter``).
+    covariance : {'scene-independent'} or object, default 'scene-independent'
+        Covariance operator to probe. ``'scene-independent'`` uses the
+        production background covariance ``C`` (Eq. "practical-background-covariance",
+        action W1 of Eq. "matrix-free-background-action") or ``C_J`` on a
+        joint-fit member (Eq. "joint-background-covariance", action W2 of
+        Eq. "joint-matrix-free-covariance-action"). Passing an object with
+        ``apply`` (for example `undula.photometry.PhysicalDifferenceCovariance`)
+        tags the kernels with its ``component`` attribute (default
+        ``'physical'``) and solves at that object's own tolerance; production
+        whitening accepts only ``component='scene-independent'`` kernel sets
+        and rejects diagnostic physical ones.
+    xi_c : int or None, default None
+        Retained Chebyshev correlation half-range in pixels. When ``None``,
+        each evaluated column finds the smallest lag ``r >= 1`` beyond which it
+        keeps at most ``xi_c_leakage`` of its absolute valid-pixel mass, and
+        ``xi_c`` is taken as the largest of those per-column ranges across all
+        evaluated columns, rebuilding the tiling and re-probing up to
+        ``max_reprobes`` times (raising `RangeConvergenceError` if still
+        growing). A given ``xi_c`` is used as-is without re-probing
+        (``xi_c_source='given'``).
+    xi_c_fraction : float, default XI_C_FRACTION
+        Reference fraction (3e-3) setting the default probe-solve tolerance
+        (``xi_c_fraction / 10``) and grouped-probe crosstalk warning threshold.
+    window_min : int or None, default None
+        Lower bound on the automatic window side (defaults to ``WINDOW_MIN = 64``).
+    max_added_probes : int, default MAX_ADDED_PROBES
+        Maximum extra probes added per window to cover missing eligible lags
+        (default 8; lags left uncovered are recorded in ``capped_lags`` and
+        warned about).
+    beyond_range_share_max : float, default BEYOND_RANGE_SHARE_MAX
+        Warning threshold (default 0.10) on the fraction of probe-column
+        absolute mass outside ``xi_c``; use `whitening_check` (Sec. 6.2) for
+        authoritative truncation QA.
+    max_reprobes : int, default MAX_REPROBES
+        Maximum tiling rebuild / re-probe rounds during automatic ``xi_c``
+        inference (default 2).
+    batch_probes : bool, default True
+        When ``True``, evaluates first probes via grouped multi-impulse actions
+        spaced by at least ``max(int(probe_spacing_ratio * xi_c), 2 * xi_c + 2)``
+        pixels (Eq. "lag-truncation"), reading each column inside its local
+        cell (with a corner/edge pilot round when ``xi_c=None``, a single-column
+        center crosstalk check, and single-column fallback if a range touches
+        its cell edge). Because cell bounds and neighbor tails enter grouped
+        reads, inferred ``xi_c`` and kernels can differ from
+        ``batch_probes=False`` (one exact action per column) by more than the
+        columns' own solve error.
+    xi_c_leakage : float, default XI_C_LEAKAGE
+        Maximum fraction of a column's valid-pixel absolute mass allowed beyond
+        ``xi_c`` during automatic range inference (default 1e-2).
+    probe_spacing_ratio : float, default PROBE_SPACING_RATIO
+        Minimum impulse spacing in units of ``xi_c`` for grouped probing.
+    transient_exclusion_radius : float or None, default None
+        On active (non-``scene_only``) joint-fit members, excludes probes within
+        this Euclidean distance (shared-plane units) of ``x_adopted`` so
+        kernels sample background covariance rather than the profiled transient
+        footprint. ``None`` uses ``max(4.0, 1.5 * foot)`` where ``foot`` is the
+        1e-3-of-peak radius of the adopted template; ``0`` disables exclusion.
+        Warns if exclusion forces probes into the window rim or falls back to
+        unexcluded pixels.
 
-    Range record.  Per window, the share of the probe columns' absolute
-    mass that lies beyond xi_c
-    (``WindowKernels.beyond_range_share``, the largest over the window's probe
-    columns), the range they read (``column_range``) and the largest
-    single entry beyond xi_c (``beyond_range``) are recorded, and ONE
-    warning names the windows whose share exceeds
-    ``beyond_range_share_max`` (`BEYOND_RANGE_SHARE_MAX` = 0.10), a
-    deliberately crude limit: the quality control of the truncation is
-    the Sec. 6.2 check (`whitening_check`).  `WindowKernels.range_record`
-    returns the whole record.
+    Returns
+    -------
+    WindowKernels
+        Symmetrized per-window lag kernels (``source='probe'``,
+        Eq. "sampled-kernel") on the full lag square with no radial taper, plus
+        per-window range diagnostics (`WindowKernels.range_record`). Zero-lag
+        positivity correction (Eq. "corrected-kernel") is applied lazily when
+        spectra are requested (warning if it exceeds 5% of zero-lag variance).
+        Freeze the returned kernels before applying them to data.
 
-    Kernels.  Per window n, the sampled kernel varrho_n^diamond(xi) of
-    Eq. "sampled-kernel" is read off exact columns C e_l of the
-    scene-independent difference covariance (reference-only: Eq.
-    "practical-background-covariance", the action W1 of Eq.
-    "matrix-free-background-action"; joint-fit member: C_J of Eq.
-    "joint-background-covariance", the action W2 of Eq.
-    "joint-matrix-free-covariance-action") at the probe pixels, averaging
-    at each lag only the pairs whose two pixels are valid and inside W_n
-    (the eligible pairs Q_n(xi) of Eq. "local-frozen-kernel"), with its
-    own count |S_n(xi)|.
-
-    Probes (with joint-member transient exclusion).  The first
-    ``n_probe`` probes are the
-    valid pixel nearest the centre of the interior box and then the box
-    lattice of `WindowTiling.probe_candidates` (a window whose box is
-    masked starts in its rim).  On an active joint-fit member
-    (``diff.weighted_science_exposure`` present and not ``scene_only``),
-    the covariance columns of C_J inside the transient PSF footprint keep
-    nearly unreduced single-reference variance because the weighting
-    operator M(b) profiles out the adopted transient template triplet at
-    ``x_adopted``; probe candidates within Euclidean distance
-    ``transient_exclusion_radius`` (shared-plane coordinate units, matching
-    `photometry.support_weight`) of ``x_adopted`` are therefore skipped so
-    the window kernel samples the background covariance.  When
-    ``transient_exclusion_radius=None`` (default), the radius is adapted to
-    the PSF size via ``max(4.0, 1.5 * foot)`` where ``foot`` is the
-    1e-3-of-peak radius of the member's adopted template ``t`` on the
-    native grid (the footprint rule of `photometry.support_weight`, which
-    applies it to the delivered template V t); passing ``0`` disables
-    the exclusion.  Note the small-tile / window tradeoff: if a window's
-    interior box is smaller than or comparable to the exclusion disk (for
-    example on a very small tile or with an overly large manual
-    ``transient_exclusion_radius``), all interior-box candidates may be
-    excluded, forcing probes into the window rim (or, if the entire window
-    is covered, back to unexcluded valid pixels); both cases emit an
-    explicit warning and are recorded in ``transient_exclusion`` inside
-    `range_record`.  A lag is covered when a sampled pair
-    exists at xi or at -xi: the pair sampled at -xi from probe l is the
-    pair (l - xi, l) of lag xi, read from the other column by the
-    symmetry of C, and the symmetrisation of Eq. "sampled-kernel" gives
-    the lag that value (counted in ``mirror_lags``).  While a lag with an
-    eligible pair in W_n is uncovered, a probe is added: the valid window
-    pixel (box or rim) covering the most uncovered lags, ties going to
-    the candidate order (box centre, box lattice, rim by decreasing
-    depth); at most ``max_added_probes`` (`MAX_ADDED_PROBES` = 8) are
-    added per window, and lags left uncovered by the cap are recorded
-    (``capped_lags``) and warned about.  So a lag is MISSING only when
-    Q_n(xi) is empty, as Eq. "sampled-kernel" implies (S_n(xi) is nonempty
-    wherever pairs exist; when Q_n(xi) is empty, Q_n(-xi) is
-    empty too: a missing lag never has a mirror), or when the cap left it
-    uncovered: the fill step of K_n takes it from the nearest window whose
-    kernel has it (ties to the lowest index; counted in ``supplied_lags``
-    and logged); a window with no valid pixel takes the whole kernel of
-    the nearest probed window; only a lag no window can supply raises a
-    ValueError.
-
-    Kernel.  The average is symmetrised (varrho_n^square of Eq.
-    "sampled-kernel") and EVERY lag of the square is retained -- no
-    radial taper.  The positivity correction (the zero-lag step of K_n,
-    Eq. "corrected-kernel"; recipe: the note's Eq. recipe-floor) is
-    applied by `WindowKernels` when a spectrum is asked for; a relative
-    increase above 5 % of the zero-lag variance is warned about.
-
-    With ``batch_probes=False``, each column is one covariance action of
-    the model (a fixed chain of ridged solves, checked by the model's
-    convergence policy), computed once per pixel in the
-    call; by default the first probes share grouped actions and a column
-    can be evaluated more than once (``batch_probes``).  No noise
-    realization enters anywhere.
-
-    covariance : 'scene-independent' (default) -- the covariance C of the
-        native difference (the columns carry the Xi~ diagonal at lag zero
-        themselves).  Or an OBJECT with ``apply``, such as
-        `undula.photometry.PhysicalDifferenceCovariance`: the kernels are then tagged
-        with its ``component`` attribute (default 'physical'), which
-        whitening refuses. Such kernel sets are diagnostics only; they do
-        not define the production transform or detection score. The
-        object's columns are solved at its own tolerance.
-    tol, maxiter : controls of the covariance action (``tol=None``:
-        ``xi_c_fraction`` / 10).
-    beyond_range_share_max : warning limit on the share of column mass
-        beyond xi_c.
-    max_reprobes : re-probe limit for automatic range inference.
-    batch_probes : True (default) evaluates the windows' first probes by
-        grouped multi-impulse covariance actions on the paper's own
-        finite-range assumption (Eq. "lag-truncation": C_{l l'} = 0 beyond
-        the lag square of half-side xi_c): probes at least the spacing
-        max(int(``probe_spacing_ratio`` x xi_c), 2 xi_c + 2) apart share
-        one action on a sum of unit vectors, and each column is read
-        inside the cell of half-width spacing // 2 around its impulse
-        (`_Columns.request`), where the partner columns are absent up to
-        their tails.  The frame-centre column is always computed alone
-        first and its batched cell read is compared with it on the lag
-        square (``batch_check``, warned about above ``xi_c_fraction`` /
-        10); a column whose range read touches its cell edge is
-        recomputed alone.  The grouped route is not a pure evaluation
-        switch.  With an inferred range (``xi_c=None``) it first computes
-        a pilot round: the columns at the valid pixels nearest the four
-        frame corners and the four edge midpoints, which
-        the per-column route never computes, and the first layout starts
-        from the largest range over the centre and pilot columns.  A
-        grouped column's range read is bounded by its cell, and a grouped
-        column carries the tails of its partners' columns.  So xi_c, and
-        with it the windows and the kernels, can differ from the
-        per-column route by more than the columns' own solve error.
-        ``batch_probes=False`` keeps the one-action-per-column evaluation
-        bit-identical to the pre-batching code.
-
-    Returns a `WindowKernels` with ``source='probe'``; freeze it before it
-    touches data, and keep every product of it on this one map.
+    Notes
+    -----
+    - At each lag ``xi``, only valid pixel pairs inside window ``W_n`` are
+      averaged (Eq. "local-frozen-kernel"), and opposite lags ``xi`` / ``-xi``
+      share symmetry (``mirror_lags``).
+    - Any lag missing in a window (no eligible pairs, or capped by
+      ``max_added_probes``) is copied from the nearest window that has it
+      (ties to the lowest index, recorded in ``supplied_lags``). An empty
+      window copies the nearest probed window; an unfillable lag raises
+      ``ValueError``.
 
     Paper
     -----
@@ -2056,17 +1920,19 @@ def sample_window_kernels(diff: DifferenceResult, window=None, n_probe=1,
         kernels[i] = 0.5 * (kernels[i] + kernels[i][::-1, ::-1])   # even
     crosstalk = None
     if batch_probes and columns.check_key in columns.store:
-        # the bound the grouping is charged with: the centre column's
-        # largest entry at the lag >= w - xi_c of the nearest foreign
-        # impulse, relative to its zero lag, times the eight nearest
-        # group members a cell edge can face
         py, px = columns.check_key
         single = columns.store[(py, px)]
         c0 = float(single[py, px])
         if c0 > 0:
-            far = Vimg & (columns._lag(py, px) >= tiling.window - xi)
-            tail = float(np.abs(single)[far].max()) if far.any() else 0.0
-            crosstalk = float(8.0 * tail / c0)
+            tail = 0.0
+            # Every multi-impulse group yields a column kept or recomputed alone.
+            if rec["batched_columns"] or rec["saturated_recomputed"]:
+                # A retained pixel is at most xi from its probe, hence at least
+                # spacing - xi from any partner in the final layout request.
+                spacing = rec["probe_spacing"]
+                far = Vimg & (columns._lag(py, px) >= spacing - xi)
+                tail = float(np.abs(single[far]).max(initial=0.0))
+            crosstalk = 8.0 * tail / c0
     if (columns.batch_check is not None
             and columns.batch_check > COLUMN_TOL_PER_FRACTION * frac):
         logger.warning("sample window kernels: the batched probe read of the "
@@ -2118,6 +1984,8 @@ def sample_window_kernels(diff: DifferenceResult, window=None, n_probe=1,
                    transient_exclusion=excl_info)
     window_kernels.valid = np.asarray(valid, bool).ravel().copy()   # the probing mask
     window_kernels.covariance_actions = columns.actions
+    if getattr(xp, "__name__", None) == "cupy":
+        window_kernels._fft_device = int(xp.cuda.runtime.getDevice())
     share = res["share"]
     over = np.flatnonzero(np.nan_to_num(share, nan=0.0) > share_max)
     if over.size:
@@ -2150,56 +2018,67 @@ def sample_window_kernels(diff: DifferenceResult, window=None, n_probe=1,
     return window_kernels
 
 
+class _WindowBatch:
+    """A consecutive group of padded filters on one device."""
+
+    def __init__(self, transform, indices, xp):
+        self.slices = [transform.tiling.slices(i) for i in indices]
+        self.weights = [xp.asarray(transform._weights[i]) for i in indices]
+        self.filters = xp.asarray(np.stack([transform._filt[i] for i in indices]))
+
+    def add(self, xp, image, total, adjoint):
+        """Blend before filtering for the adjoint, after it for the forward action."""
+        tiles = xp.zeros(self.filters.shape, dtype=xp.float64)
+        for i, region in enumerate(self.slices):
+            patch = image[region]
+            h, w = patch.shape
+            tiles[i, :h, :w] = self.weights[i] * patch if adjoint else patch
+        spectra = xp.fft.fft2(tiles, axes=(-2, -1))
+        spectra *= self.filters
+        filtered = xp.fft.ifft2(spectra, axes=(-2, -1)).real
+        for i, region in enumerate(self.slices):
+            h, w = self.weights[i].shape
+            patch = filtered[i, :h, :w]
+            total[region] += patch if adjoint else self.weights[i] * patch
+
+
 class WhiteningTransform:
-    r"""The adopted whitening transformation V-bullet of the paper's
-    Sec. 5.5 (Eq. "adopted-whitening-action") and its adjoint (Eq.
-    "adopted-whitening-adjoint"), exposed as the ``apply`` / ``adjoint``
-    pair that every general-V route in this package consumes: actions
-    W3 / W5 of Table 1 on a reference-only product, W4 / W6 on a joint
-    member (kernels from C_J).
+    r"""Local-stationary whitening operator ``V-bullet`` and its adjoint (Sec. 5.5).
 
-    V-bullet is the SAME map `delivered_difference` applies (it calls this
-    class).  Per window n of the `WindowTiling`: Crop_n (the window's
-    pixels; Scatter has put zeros at masked positions), ZP_p to the
-    p = w + xi_c grid, the filter Lambda_n^{-1/2} on the corrected
-    spectrum, Trim_n, and Fill_n back into the frame -- the window
-    transform U_n of Eq. "ideal-local-whitener-action"; then the blend
-    of Eq. "ideal-local-whitener-blend" with the profile varpi_n of Eq.
-    "local-blend-profile", normalised so the contributing weights sum to
-    one at every output pixel, and Gather back to the valid pixels:
+    Exposes the ``apply`` / ``adjoint`` pair (actions W3/W5 of Table 1 on a
+    reference-only product, W4/W6 on a joint member; Eqs.
+    "adopted-whitening-action" and "adopted-whitening-adjoint") used by
+    `delivered_difference` and all general-``V`` routes. Its workflow
+    ``name`` is ``'scene-independent-whitening'`` (mode 1; mode 2 is
+    `IdentityTransform`).
 
-        V = Gather diag(1 / sum_n' Fill_n'(varpi_n')) sum_n Fill_n varpi_n U_n Crop_n Scatter ,
-        V^H = Gather sum_n Fill_n U_n varpi_n Crop_n diag(1 / sum_n' Fill_n'(varpi_n')) Scatter ,
+    Parameters
+    ----------
+    kernels : WindowKernels
+        Frozen scene-independent window kernels in native difference space.
+    valid : array-like of bool, optional
+        Flat validity mask (defaults to ``kernels.valid``, or all pixels).
+        Masked pixels are selected out on input (preventing non-finite masked
+        values from spreading) and zeroed by multiplication on output (finite
+        valid inputs give exact zeros; non-finite valid inputs spread within
+        their windows).
+    allow_ensemble : bool, default False
+        Allow Monte Carlo ensemble kernels (``kernels.source == 'ensemble'``);
+        disabled by default because ensemble estimates are for validation only.
 
-    with varpi_n the blend weight on W_n (applied by multiplication) and the
-    normaliser sum_n' Fill_n'(varpi_n') the denominator of varpi-bar_n (Eq.
-    "ideal-local-whitener-blend").  U_n is
-    self-adjoint because Lambda_n is real and even, so the adjoint
-    differs only in the order of the weight and the filter (Eq.
-    "adopted-whitening-adjoint": u_n = Crop_n(varpi-bar_n . Scatter v)).
+    Notes
+    -----
+    Each window transform ``U_n`` (Eq. "ideal-local-whitener-action") crops
+    ``W_n``, zero-pads to ``p = w + xi_c``, filters by ``Lambda_n^{-1/2}``,
+    trims, and embeds back into the frame. Because ``U_n`` is self-adjoint,
+    ``apply`` and ``adjoint`` differ only in whether normalized blend weights
+    ``varpi_n`` (Eqs. "local-blend-profile", "ideal-local-whitener-blend") act
+    after or before filtering:
 
-    kernels : the frozen `WindowKernels` (scene-independent component, native
-            space).
-    valid : optional flat validity mask; masked pixels are zeroed on
-            input and output.  On input they are selected away, not
-            multiplied by zero, so a non-finite value on a masked pixel
-            does not spread.  On output they are multiplied by zero: they
-            are exactly zero when the valid inputs are finite, but a
-            non-finite valid input spreads through its windows and
-            reaches them as NaN.  Default: the mask the kernels were
-            probed on (``kernels.valid``, set by `sample_window_kernels`), else
-            every pixel.
-    allow_ensemble : accept kernels measured from a Monte Carlo ensemble
-            (``kernels.source == 'ensemble'``). Disabled by default
-            because ensemble estimates are for validation only.
+        V   = Gather diag(1 / sum Fill(varpi)) sum Fill varpi U Crop Scatter
+        V^H = Gather sum Fill U varpi Crop diag(1 / sum Fill(varpi)) Scatter
 
-    A complex input is mapped part by part (V-bullet is real), so the
-    complex-linear extension of Eqs. "adopted-whitening-action" and
-    "adopted-whitening-adjoint" holds.
-
-    ``name`` = "scene-independent-whitening": the workflow's
-    ``science_side_transformation`` value for this map (mode 1, the paper's
-    flow; `IdentityTransform` is mode 2).
+    Complex inputs are transformed component-wise (complex-linear extension).
 
     Paper
     -----
@@ -2285,6 +2164,77 @@ class WhiteningTransform:
         # per-window filter 1/sqrt(Lambda_n) on the padded grid, frozen once
         self._filt = [1.0 / np.sqrt(kernels.spectrum(i, self.pad))
                       for i in range(len(self.tiling))]
+        self._windows = range(len(self.tiling))
+        self._fft_device = getattr(kernels, "_fft_device", None)
+        self._fft_calls = 0
+        self._batches = None
+
+    def _overlap(self, support):
+        """Windows contributing to P V and V^H P, with the full blend denominator."""
+        mask = np.asarray(support, bool).reshape(self.shape) & self.valid.reshape(self.shape)
+        selected = [i for i in self._windows if mask[self.tiling.slices(i)].any()]
+        if len(selected) == len(self._windows):
+            return self
+        local = copy(self)
+        local._windows = selected
+        local._fft_calls = 0
+        local._batches = None
+        return local
+
+    def _window_groups(self):
+        """Bound the temporary padded grids to about two million pixels per group."""
+        count = max(1, (1 << 21) // self.pad**2)
+        for start in range(0, len(self._windows), count):
+            yield self._windows[start:start + count]
+
+    _upload_lock = threading.Lock()
+
+    def _use_device(self):
+        """Reserve the upload and FFT plans for repeated use of a large set of windows."""
+        if self._fft_device is None or len(self._windows) <= 8:
+            return False
+        if self._batches is not None:
+            return True
+        with self._upload_lock:
+            self._fft_calls += 1
+            return self._fft_calls > 2
+
+    def _device_sum(self, image, adjoint):
+        """Upload once per action and read back the completed sum in tiling order."""
+        import cupy as cp
+
+        with cp.cuda.Device(self._fft_device):
+            if self._batches is None:
+                with self._upload_lock:
+                    if self._batches is None:
+                        batches = [_WindowBatch(self, group, cp) for group in self._window_groups()]
+                        # Other callers may run on a different stream.
+                        cp.cuda.get_current_stream().synchronize()
+                        self._batches = batches
+            data = cp.asarray(image)
+            total = cp.zeros(self.shape, dtype=cp.float64)
+            for batch in self._batches:
+                batch.add(cp, data, total, adjoint)
+            return cp.asnumpy(total)
+
+    def _window_sum(self, image, adjoint):
+        """Filter independent patches and accumulate them in the original order."""
+        if self._use_device():
+            return self._device_sum(image, adjoint)
+
+        def filter_one(i):
+            patch = image[self.tiling.slices(i)]
+            if adjoint:
+                return self._filter_window(self._weights[i] * patch, i)
+            return self._weights[i] * self._filter_window(patch, i)
+
+        total = np.zeros(self.shape)
+        parallel = self.pad >= 64 and len(self._windows) > 1
+        for group in self._window_groups():
+            patches = _cpu_map(filter_one, group) if parallel else map(filter_one, group)
+            for i, patch in zip(group, patches):
+                total[self.tiling.slices(i)] += patch
+        return total
 
     # -- one window's self-adjoint filter -------------------------------
     def _filter_window(self, patch, i):
@@ -2315,10 +2265,7 @@ class WhiteningTransform:
             return self.apply(x.real) + 1j * self.apply(x.imag)
         ny, nx = self.shape
         X = np.where(self.valid, x.astype(float).ravel(), 0.0).reshape(ny, nx)
-        acc = np.zeros(self.shape)
-        for i in range(len(self.tiling)):
-            rs, cs = self.tiling.slices(i)
-            acc[rs, cs] += self._weights[i] * self._filter_window(X[rs, cs], i)
+        acc = self._window_sum(X, adjoint=False)
         return (acc / self._weight_sum).ravel() * self.valid
 
     def adjoint(self, y):
@@ -2343,10 +2290,7 @@ class WhiteningTransform:
         ny, nx = self.shape
         Y = (np.where(self.valid, y.astype(float).ravel(), 0.0).reshape(ny, nx)
              / self._weight_sum)
-        acc = np.zeros(self.shape)
-        for i in range(len(self.tiling)):
-            rs, cs = self.tiling.slices(i)
-            acc[rs, cs] += self._filter_window(self._weights[i] * Y[rs, cs], i)
+        acc = self._window_sum(Y, adjoint=True)
         return acc.ravel() * self.valid
 
 
@@ -2757,17 +2701,27 @@ def _check_pixels(diff, kernels, x_adopted=None, n_per_class=3):
         None, and the candidates are passed over again, each pass taking
         the next such pixel of every candidate, until n are taken or a pass
         takes none (no free valid pixel left in any region)."""
-        got, more = 0, True
-        while more and got < n:
-            more = False
+        got = 0
+        if near is None:
             for c in cands:
                 if got >= n:
                     break
-                p = (c if Vimg[c] and not taken[c] else None) if near is None else near(c)
+                if Vimg[c] and not taken[c]:
+                    add(cls, c)
+                    got += 1
+            return got
+        while got < n:
+            added_in_pass = False
+            for c in cands:
+                if got >= n:
+                    break
+                p = near(c)
                 if p is not None:
                     add(cls, p)
                     got += 1
-                    more = near is not None
+                    added_in_pass = True
+            if not added_in_pass:
+                break
         return got
 
     if x_adopted is not None and valid.any():

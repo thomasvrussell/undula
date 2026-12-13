@@ -30,11 +30,43 @@ reference stars' spectral shape, and the geometry composes W with H.
 from __future__ import annotations
 
 import copy
+import threading
+import weakref
 from dataclasses import dataclass
 
 import numpy as np
 
 from .geometry import normalize_wcs_position_type
+
+_STAMP_BUFFERS = weakref.WeakValueDictionary()
+_STAMP_LOCK = threading.Lock()
+
+
+def _stamp_snapshot(stamps):
+    """Share the samples of identical C-contiguous cubes, never their array metadata.
+
+    The key is the immutable storage itself. Equality checks every byte, and
+    the last view to go releases both the buffer and its entry. Keep the
+    original layout of other arrays, including the order of their reductions.
+    """
+    stamps = np.asarray(stamps, float)
+    if stamps.ndim != 4 or not stamps.flags.c_contiguous:
+        return _snapshot(stamps)
+    # Deduplicate identical C-contiguous cubes by raw immutable bytes: if the
+    # cube already views an interned bytes buffer of exact length, reuse it
+    # directly without copying; WeakValueDictionary drops unreferenced entries.
+    base = stamps.base
+    if (type(base) is np.ndarray and isinstance(base.base, bytes)
+            and len(base.base) == stamps.nbytes):
+        data = base.base
+    else:
+        data = stamps.tobytes()
+    with _STAMP_LOCK:
+        buffer = _STAMP_BUFFERS.get(data)
+        if buffer is None:
+            buffer = np.frombuffer(data, dtype=float)
+            _STAMP_BUFFERS[data] = buffer
+    return buffer.reshape(stamps.shape)
 
 
 def _snapshot(value):
@@ -90,14 +122,25 @@ class _SourceFieldBoundary:
 
     def project(self, geometric):
         points = np.asarray(geometric, float)
-        if points.shape[-1:] != (2,) or not np.all(np.isfinite(points)):
+        if points.shape[-1:] != (2,):
             raise ValueError("source-field coordinates must be finite (...,2) points")
-        projected = np.clip(points, self.bounds[:, 0], self.bounds[:, 1])
+        return self._project(points, slice(None))
+
+    def _project(self, points, axis):
+        if not np.all(np.isfinite(points)):
+            raise ValueError("source-field coordinates must be finite (...,2) points")
+        projected = np.clip(points, self.bounds[axis, 0], self.bounds[axis, 1])
         excess = np.abs(points - projected)
-        if np.any(excess > self.halo + 1e-9):
+        if np.any(excess > self.halo[axis] + 1e-9):
             raise ValueError("source-field continuation exceeds its prepared-support halo; "
                              f"allowed per-axis excess {self.halo.tolist()} native pixels")
         return projected, excess
+
+    def project_axis(self, points, axis, grid):
+        """Bound only the requested rows or columns of a Cartesian stamp window."""
+        projected, excess = self._project(points, axis)
+        self._check_extent(projected, grid[0], grid[-1], "physical-profile")
+        return np.clip(projected, grid[0], grid[-1]), excess
 
     def coordinates(self, positions):
         geometric = np.asarray(positions, float)
@@ -108,6 +151,10 @@ class _SourceFieldBoundary:
     def check_grid(points, grid_x, grid_y, name="physical-profile"):
         lo = np.array([grid_x[0], grid_y[0]])
         hi = np.array([grid_x[-1], grid_y[-1]])
+        _SourceFieldBoundary._check_extent(points, lo, hi, name)
+
+    @staticmethod
+    def _check_extent(points, lo, hi, name):
         if np.any(points < lo - 1e-9) or np.any(points > hi + 1e-9):
             raise ValueError(f"on-detector source position is outside the {name} grid; "
                              "extend its physical nodes to cover the exposure and "
@@ -217,31 +264,53 @@ class WCSOffsetVector:
         """The detector positions eta = r + c used by the WCS, at the nodes."""
         return self.source_positions + self.offsets
 
-    def _interpolate(self, positions, cell=None, source_field_bounds=None):
+    @staticmethod
+    def _cell_axis(values, nodes, index=None):
+        """Lower node, interpolation fraction and cell width along one axis."""
+        values = np.clip(values, nodes[0], nodes[-1])
+        if index is None:
+            index = np.clip(np.searchsorted(nodes, values, side="right") - 1, 0, len(nodes) - 2)
+        width = nodes[index + 1] - nodes[index]
+        return index, (values - nodes[index]) / width, width
+
+    def _forward_lattice(self, x, y):
+        """H on a Cartesian lattice, interpolating first along x as in _interpolate."""
+        result = np.empty((len(y), len(x), 2))
+        if self.is_grid:
+            ix, tx, _ = self._cell_axis(x, self.grid_x)
+            iy, ty, _ = self._cell_axis(y, self.grid_y)
+            horizontal = ((1 - tx[:, None]) * self.offsets[:, ix]
+                          + tx[:, None] * self.offsets[:, ix + 1])
+            result[:] = (1 - ty[:, None, None]) * horizontal[iy]
+            result += ty[:, None, None] * horizontal[iy + 1]
+        else:
+            result[:] = self.offsets[0, 0]
+        result[..., 0] += x
+        result[..., 1] += y[:, None]
+        return result.reshape(-1, 2)
+
+    def _interpolate(self, positions, cell=None, source_field_bounds=None, *, gradient=True):
         points = np.asarray(positions, dtype=float)
         if points.shape[-1:] != (2,) or not np.all(np.isfinite(points)):
             raise ValueError("source positions must be finite (..., 2) coordinates")
         if not self.is_grid:
-            return (np.broadcast_to(self.offsets[0, 0], points.shape).copy(),
-                    np.zeros(points.shape[:-1] + (2, 2)))
+            derivative = np.zeros(points.shape[:-1] + (2, 2)) if gradient else None
+            return np.broadcast_to(self.offsets[0, 0], points.shape).copy(), derivative
         original = points
         if source_field_bounds is not None:
             bounds = np.asarray(source_field_bounds, float)
             points = np.clip(points, bounds[:, 0], bounds[:, 1])
         gx, gy = self.grid_x, self.grid_y
         x, y = points[..., 0], points[..., 1]
-        xc, yc = np.clip(x, gx[0], gx[-1]), np.clip(y, gy[0], gy[-1])
-        if cell is None:
-            ix = np.clip(np.searchsorted(gx, xc, side="right") - 1, 0, len(gx) - 2)
-            iy = np.clip(np.searchsorted(gy, yc, side="right") - 1, 0, len(gy) - 2)
-        else:
-            iy, ix = cell
-        hx, hy = gx[ix + 1] - gx[ix], gy[iy + 1] - gy[iy]
-        tx, ty = (xc - gx[ix]) / hx, (yc - gy[iy]) / hy
+        iy, ix = (None, None) if cell is None else cell
+        ix, tx, hx = self._cell_axis(x, gx, ix)
+        iy, ty, hy = self._cell_axis(y, gy, iy)
         v00, v10 = self.offsets[iy, ix], self.offsets[iy, ix + 1]
         v01, v11 = self.offsets[iy + 1, ix], self.offsets[iy + 1, ix + 1]
         value = ((1 - ty)[..., None] * ((1 - tx)[..., None] * v00 + tx[..., None] * v10)
                  + ty[..., None] * ((1 - tx)[..., None] * v01 + tx[..., None] * v11))
+        if not gradient:
+            return value, None
         derivative = np.empty(points.shape[:-1] + (2, 2))
         derivative[..., :, 0] = (((1 - ty)[..., None] * (v10 - v00)
                                  + ty[..., None] * (v11 - v01)) / np.asarray(hx)[..., None])
@@ -258,7 +327,7 @@ class WCSOffsetVector:
     def offset(self, positions, *, source_field_bounds=None):
         """The WCS offset vector c(r), native pixels, at source positions r."""
         bounds = None if source_field_bounds is None else _source_field_bounds(source_field_bounds)
-        return self._interpolate(positions, source_field_bounds=bounds)[0]
+        return self._interpolate(positions, source_field_bounds=bounds, gradient=False)[0]
 
     def forward(self, positions, *, source_field_bounds=None):
         """H: r -> eta = r + c(r), the detector position used by the WCS."""
@@ -269,7 +338,7 @@ class WCSOffsetVector:
         """The inverse of H: the source position r of a WCS position eta."""
         target = np.asarray(positions, dtype=float)
         bounds = None if source_field_bounds is None else _source_field_bounds(source_field_bounds)
-        guess = target - self._interpolate(target, source_field_bounds=bounds)[0]
+        guess = target - self._interpolate(target, source_field_bounds=bounds, gradient=False)[0]
         for _ in range(int(maxiter)):
             delta, derivative = self._interpolate(guess, source_field_bounds=bounds)
             residual = guess + delta - target
@@ -341,7 +410,7 @@ class PreparedResponse:
         centre = (np.asarray(stamps.shape[-2:][::-1]) - 1) / 2
         if not np.allclose(origins, centre, rtol=0, atol=1e-12):
             raise ValueError("the source position must lie at the exact centre of each array")
-        object.__setattr__(self, "stamps", _snapshot(self.stamps))
+        object.__setattr__(self, "stamps", _stamp_snapshot(stamps))
         object.__setattr__(self, "oversample", tuple(_sampling(self.oversample)))
         object.__setattr__(self, "origins",
                            _snapshot(origins[0, 0] if stamps.ndim == 2 else origins))

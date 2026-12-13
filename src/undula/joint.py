@@ -1,110 +1,45 @@
-"""The joint construction: static-scene fit using all exposures
-(paper Sec. 4; its computable implementation is Sec. 5.3-5.4).
+"""Joint static-scene fit combining reference and science exposures (Secs. 4, 5.3-5.4).
 
-The static scene is fitted from the reference AND the science pixels
-together.  For each science exposure b the transient enters through the
-ADOPTED TEMPLATE TRIPLET T_{lc}, c in {1, 2, 3} (paper Sec. 2.3,
-Eq. "joint-tangent-columns"): the adopted template t-check = K-ring at the
-adopted position x-check_{*,b}, and the two dipole images partial_1 K-ring,
-partial_2 K-ring, the partial derivatives of the transient kernel at that
-position.  The three amplitudes A_b^c = (F_b, F_b d_{b,1}, F_b d_{b,2})
-(Eq. "S-extended"; the paper's script A) enter the joint GLS objective
-(Eq. "joint-objective") as free trial amplitudes varPhi_{script-b}, one
-triple per science exposure, and are profiled out exactly
-by the WEIGHTING OPERATOR (paper: the calligraphic M)
+In the joint construction, science exposures join the reference exposures in
+constraining the static scene while profiling out each exposure's adopted
+template triplet ``T_{lc}`` (flux plus two analytic positional derivatives at
+``x-check_{*,b}``, Eq. "joint-tangent-columns"; single-template ``K = 1`` and
+width columns are not supported). Profiling out the free amplitudes
+``varPhi`` in Eq. "joint-objective" (Eq. "S-extended") produces the weighting
+operator ``M`` (Eq. "joint-deflated-precision"):
 
     M := Xi~^{-1} - Xi~^{-1} T G^{-1} T^dagger Xi~^{-1},
-    G_{cc'} := T_c^dagger Xi~^{-1} T_c'   (the K x K Gram matrix: the
-               paper's calligraphic G, not the template calibration
-               matrix script-G of the photometry),
+    G_{cc'} := T_c^dagger Xi~^{-1} T_{c'}
 
-Eq. "joint-deflated-precision".  In plain words, M is the science
-exposure's inverse scene-independent covariance Xi~^{-1} with the
-triplet's pixel directions removed: it satisfies M T_c = 0 for every c
-and M >= 0 (Eq. "joint-deflation-properties"), so a science exposure
-constrains the scene through every weighted pixel direction EXCEPT the
-K = 3 pixel directions the triplet can explain, and neither the
-transient nor a first-order error of its adopted position can
-contaminate the fit.  The triplet is the only supported template set:
-the single-template (K = 1) operator Xi~^{-1} - u u^dagger / gram_11
-(``nuisance=None``) is not part of the paper's template set and has been
-removed.
+satisfying ``M T_c = 0`` and ``M >= 0`` (Eq. "joint-deflation-properties"), so
+science pixels constrain every direction orthogonal to the transient triplet.
 
-Code names (this module and ``undula.photometry``): a
-`WeightedScienceExposure` is one science exposure of the joint fit with
-its weighting operator M (``apply_weighting_operator``); a
-`JointSceneModel` holds them in ``weighted_science_exposures``, in the
-order of its ``sciences`` (``science_index`` finds an exposure).  ``T``
-is the triplet as an (Nsamp, 3) array, ``U = Xi~^{-1} T``, ``gram`` /
-``gram_inv`` the 3 x 3 Gram matrix calligraphic-G of
-Eq. "joint-deflated-precision" and its inverse. ``columns`` =
-["flux", "dx", "dy"] names the adopted flux template and its two dipole
-images. The triplet is fixed; no template-set selector is accepted.
+Joint Normal System and Propagation
+-----------------------------------
+The joint normal equation ``H_J f = rho_J`` (Eqs. "joint-normal-equation",
+"joint-normal-objects") adds ``B^dagger M B`` and ``B^dagger M S`` per fitted
+science exposure to the reference-only pair. Matrix-free actions (Table 1 S2,
+S4, S6; Eqs. "static-matrix-free-action", "joint-ridged-normal-matrix",
+"joint-refinement", "joint-solution-map") deliver ``f-hat_J = Q_J rho_J``
+(Eqs. "joint-linear-reconstruction", "joint-reconstruction-maps",
+"joint-template-protection"). Because a science exposure enters its own
+difference directly and via the fit, ``undula.photometry`` and
+``undula.exact_whitening`` evaluate the two covariance cross terms
+(Eqs. "joint-cd", "joint-cross-vector-c", "joint-cross-vector-b") using
+`JointSceneModel` and `WeightedScienceExposure`.
 
-The joint weighted normal equation H_J f = rho_J (Eq. "joint-normal-equation")
-has
-
-    H_J   = H   + sum_{script-b} B(script-b)^dagger M(script-b) B(script-b),
-    rho_J = rho + sum_{script-b} B(script-b)^dagger M(script-b) S(script-b),
-
-(Eq. "joint-normal-objects"), i.e. the reference-only pair plus one
-weighted term per science exposure (script-b, the paper's family label,
-runs over every fitted science exposure; an italic b is always the one
-differenced).  The matrix-free action of H_J
-(Eq. "static-matrix-free-action"; Table 1 action S2 = S1, R3, R4)
-extends the reference-only
-action by one forward / weighting-operator / adjoint sequence per
-science exposure -- a type-2 NUFFT, a per-pixel weighting with a rank-K
-subtraction (the K x K solve of Sec. 5.3, applied as the precomputed
-``gram_inv``), and a type-1 NUFFT -- and the same ridge +
-iterated-Tikhonov workflow with Jacobi preconditioner diag(H_{J,lam})
-and warm starts (Eqs. "joint-ridged-normal-matrix" /
-"joint-refinement", Sec. 5.3; actions S4 and S6) delivers
-f-hat_{J,lam,k} = Q_{J,lam,k} rho_J (Eq. "joint-solution-map").
-
-Downstream, the joint fit f-hat_J = Q_J rho_J
-(Eq. "joint-linear-reconstruction") is a scene-blind linear map of
-reference and science pixels jointly, with the reconstruction maps
-G_R = Q_J A^dagger Sigma~^{-1} and
-G_{script-b} = Q_J B(script-b)^dagger M(script-b) of
-Eq. "joint-reconstruction-maps" (never formed in production); the
-template protection G_{script-b} T_c = 0
-(Eq. "joint-template-protection") follows from M T = 0.  Because a
-science exposure enters its own
-difference twice -- directly and through the fit -- its difference
-covariance carries two cross terms (Eq. "joint-cd");
-``undula.photometry`` and ``undula.exact_whitening`` evaluate them through
-the action of Q_J supplied by `JointSceneModel` and this module's M,
-as the cross vectors fraktur c = M Xi v and
-fraktur b_J = Xi M B fraktur q_J of Eqs. "joint-cross-vector-c" and
-"joint-cross-vector-b" (Sec. 5.4).
-
-Candidate dependence: M(b), hence H_J, depends on the adopted template
-triplet and therefore on the adopted position x-check_{*,b}.  One
-`JointSceneModel` is one candidate-conditioned fit.
-
-Scene-only members: a science exposure whose adopted template has no
-valid pixel under it (t^H Xi~^{-1} t exactly zero) has nothing to
-remove, so its weighting operator is the
-plain inverse variance M = Xi~^{-1}, exactly a reference exposure's
-term.  The fit keeps it at its place in the list as a scene-only member
-(``WeightedScienceExposure.scene_only``, ``JointSceneModel.
-scene_only_members``): it constrains the static scene, while its
-transient flux, flux error, photometric weight and leverage do not
-exist.  The other members are fitted and measured as usual.
-
-The dipole images use the paper's analytic derivatives. Finite
-differences provide an independent check. A fourth PSF-width column
-(``NuisanceSpec(width=True)`` with ``ScienceExposure.width_transfer``,
-which has no paper counterpart) is not supported.  Every round of the
-joint fit and every later solve of the `JointSceneModel` is judged by
-its true residual and raises `solve.ConvergenceError` when it misses its
-tolerance, unless ``SceneFitConfig.allow_unconverged`` (not for a
-solution-map solve at ridge = 0: that one raises whatever the option
-says, naming the existence condition Null(H_J) in Null(B), applied in
-`SceneModel`); at ridge = 0 the fit is the Moore-Penrose solution of
-Eq. "joint-scene-solution", and each refinement round is solved for its
-increment.
+Notes
+-----
+- Candidate dependence: ``M(b)`` and ``H_J`` depend on ``x-check_{*,b}``, so
+  each `JointSceneModel` is candidate-conditioned.
+- Scene-only members: if ``t^H Xi~^{-1} t == 0`` (no valid pixel under the
+  adopted template), ``M`` reduces to ``Xi~^{-1}`` and the exposure stays in
+  the fit as a scene-only member (``WeightedScienceExposure.scene_only``,
+  ``JointSceneModel.scene_only_members``) with no transient flux or leverage.
+- Convergence: every solve is checked on its true residual and raises
+  `solve.ConvergenceError` unless ``SceneFitConfig.allow_unconverged=True``
+  (at ``ridge=0``, `fit_joint` computes Eq. "joint-scene-solution" and
+  unconverged solution-map solves always raise).
 """
 from __future__ import annotations
 
@@ -114,12 +49,14 @@ import time
 import numpy as np
 
 from ._banner import _show_banner_once
-from .difference import ScienceExposure, template_position_columns
+from .difference import ScienceExposure, _template_derivatives
 from .modes import ModeSet
 from .operators import (
     ResponseOperator,
     _cpu_map,
     _device_split,
+    _setup_terms,
+    _stream_rhs,
     _watch_flags,
     real_structure_diagonal,
 )
@@ -131,6 +68,7 @@ from .reference import (
     _check_exposure_identities,
     _distribute,
     _fit_streams,
+    _initialize_exposures,
     _round_check,
     _to_host,
     absolute_ridge,
@@ -152,70 +90,53 @@ def _single_attribute(name, what):
 
 
 class WeightedScienceExposure:
-    r"""One science exposure of the joint fit with its weighting operator
-    M(b) (paper Sec. 4.1, Eq. "joint-deflated-precision"): the exposure's
-    response operator B(b), its adopted template triplet T_{lc} at the
-    adopted position x-check_{*,b} (Eq. "joint-tangent-columns"), and M(b)
-    applied matrix-free (``apply_weighting_operator``).
+    r"""Science exposure in a joint fit with its weighting operator ``M(b)``.
 
-    M in plain words: the exposure's inverse scene-independent covariance
-    Xi~^{-1} with the triplet's pixel directions removed,
+    Bundles the exposure's response operator ``B(b)``, its adopted template
+    triplet ``T`` at ``x_adopted`` (Eq. "joint-tangent-columns"), and the
+    matrix-free weighting operator (Eq. "joint-deflated-precision"):
 
-        M = Xi~^{-1} - Xi~^{-1} T (T^H Xi~^{-1} T)^{-1} T^H Xi~^{-1},
+        M = Xi~^{-1} - Xi~^{-1} T (T^H Xi~^{-1} T)^{-1} T^H Xi~^{-1}
 
-    so that M T = 0 (Eq. "joint-deflation-properties"): the exposure's
-    pixels constrain the static scene through every weighted direction
-    except the K = 3 that the transient -- its flux and a first-order
-    error of its adopted position -- can occupy.  B^H M B and B^H M S are
-    the exposure's summands of the joint normal pair H_J, rho_J
-    (Eq. "joint-normal-objects").
-
-    Scene-only member.  When the adopted template has no valid pixel
-    under it -- t^H Xi~^{-1} t is exactly zero, so the Gram matrix is
-    zero and cannot be inverted -- there is
-    nothing to remove: M = Xi~^{-1}, and B^H M B, B^H M S are exactly the
-    terms the same exposure would add as a reference exposure.  The
-    exposure then becomes a scene-only member (``scene_only = True``,
-    ``scene_only_reason`` the reason in words) instead of stopping the
-    fit: it constrains the static scene like a reference exposure, while
-    its transient flux, flux error, photometric weight and leverage do
-    not exist (photometry and the Monte Carlo flux products refuse it).
-    Its normal-action methods are its response operator's own
-    (``normal_term_apply``, ``normal_term_diag``, ...), so the fit is the one with this
-    exposure passed among the references.  It has no triplet: ``T``,
-    ``U``, ``gram``, ``gram_inv`` and ``cU`` are None, ``columns`` is
-    empty and ``n_columns`` is 0; ``t`` is the adopted template, zero on
-    every valid pixel.  The test is exact zero: a template that keeps
-    only faint wings on valid pixels (the transient on a bad column) is a
-    regular member with a large flux error, and a template whose Gram
-    matrix has condition above 1e12 still raises.  Regular members have
-    ``scene_only = False`` and ``scene_only_reason = None``.
-
-    Attributes (see the module docstring): ``t`` the adopted template
-    T_{l1} = K-ring(x-check), ``T`` the (Nsamp, 3) triplet,
-    ``U = Xi~^{-1} T``, ``gram`` the 3 x 3 Gram matrix calligraphic-G of
-    Eq. "joint-deflated-precision", ``gram_inv`` its inverse,
-    ``cU_c = B^H U_c`` cached for the exact diagonal, ``columns`` the
-    column names, ``x_adopted`` the adopted position.  The K = 1
-    quantities ``weighted_template`` (Xi~^{-1} t), ``gram_11``
-    (t^H Xi~^{-1} t), ``c`` (B^H Xi~^{-1} t) and their aliases ``u`` / ``J``
-    were removed with the single-template route (reading one raises
-    AttributeError naming its triplet counterpart).
+    satisfying ``M T = 0`` (Eq. "joint-deflation-properties"), contributing
+    ``B^H M B`` and ``B^H M S`` to ``H_J`` and ``rho_J`` (Eq.
+    "joint-normal-objects").
 
     Parameters
     ----------
-    modes    : ModeSet.
-    science  : ScienceExposure (pixels S, geometry, transfer, noise, and
-               optionally a distinct transient transfer -- the B-ring of
-               Eq. "S"); kept as ``self.science`` (the exposure's image,
-               from which consumers read its covariances).
-    x_adopted : adopted transient position x-check_{*,b} (the paper's
-               x-check_{*,b}) on the shared plane (2,), one per exposure.
-    dtype, upsampfac : NUFFT precision and fine-grid factor of the
-               science-side operators; ``fit_joint`` passes
-               ``dtype='complex128'`` (only double precision is supported)
-               and ``SceneFitConfig.nufft_upsampfac``, the reference
-               operators' settings.
+    modes : ModeSet
+        Retained Fourier mode set.
+    science : ScienceExposure
+        Science pixels, geometry, static/transient transfers, and noise
+        (Eq. "S"); stored as ``self.science``.
+    x_adopted : array-like, shape (2,)
+        Adopted transient position ``x-check_{*,b}`` on the shared plane.
+    xp, backend, eps, dtype, upsampfac, real_structure, stream : optional
+        Array/NUFFT execution settings (``fit_joint`` passes double precision
+        ``dtype='complex128'`` and ``SceneFitConfig`` options).
+
+    Attributes
+    ----------
+    t : ndarray
+        Adopted flux template ``T_{l1}``.
+    T, U : ndarray or None
+        ``(Nsamp, 3)`` triplet ``["flux", "dx", "dy"]`` and ``Xi~^{-1} T``.
+    gram, gram_inv : ndarray or None
+        3x3 Gram matrix (Eq. "joint-deflated-precision") and its inverse.
+    cU : ndarray or None
+        Cached ``B^H U`` columns for exact normal-diagonal evaluation.
+    scene_only : bool
+        ``True`` when ``t^H Xi~^{-1} t == 0`` exactly (no valid pixel under
+        ``t``): ``M`` becomes ``Xi~^{-1}``, triplet fields are ``None``
+        (``columns`` empty, ``n_columns == 0``), and ``scene_only_reason``
+        explains why. Nonzero faint wings stay a regular member; Gram
+        condition ``> 1e12`` raises ``ValueError``.
+
+    Notes
+    -----
+    Removed single-template attributes (``weighted_template``, ``gram_11``,
+    ``c``, ``u``, ``J``) raise ``AttributeError`` naming their triplet
+    counterpart.
 
     Paper
     -----
@@ -274,7 +195,8 @@ class WeightedScienceExposure:
         # Xi~^{-1}, diagonal, ZERO on masked pixels (the paper excludes
         # masked pixels from the pixel vectors; a zero weight is the same)
         self.weights = self.op.weights
-        coeff = xp.asarray(modes.point_source(self.x_adopted))  # vartheta
+        vartheta = modes.point_source(self.x_adopted)
+        coeff = xp.asarray(vartheta)
         t_adopted = self.transient_op.apply(coeff).real    # T_{l1} = t-check
         self.t = t_adopted.astype(complex)
         # the flux column must see valid pixels: (calligraphic G)_{11} =
@@ -301,13 +223,11 @@ class WeightedScienceExposure:
         self.scene_only_reason = None
         # -- the adopted template triplet T = [t-check, partial_1 K, partial_2 K] of
         # Eq. "joint-tangent-columns"; M annihilates every column.  Dipole
-        # images by the paper's analytic derivatives
-        # (difference.template_position_columns; analytic position
-        # derivatives only).
+        # images use the paper's analytic derivatives on the same point
+        # source as the flux column.
         self.columns = ["flux", "dx", "dy"]
-        pcols = template_position_columns(modes, self.transient_op,
-                                          self.x_adopted, xp=xp)
-        cols = [self.t] + [c.astype(complex) for c in pcols[1:]]
+        derivatives = _template_derivatives(modes, self.transient_op, vartheta, xp)
+        cols = [self.t] + [c.astype(complex) for c in derivatives]
         self.T = xp.stack(cols, axis=1)                    # T_{lc}, (Nsamp, 3)
         self.U = self.weights[:, None] * self.T            # Xi~^{-1} T
         # the Gram matrix calligraphic-G of Eq. "joint-deflated-precision"
@@ -804,6 +724,12 @@ class JointNormalOperator:
           coeffs   a batch of trial coefficient vectors h^\beta
           returns  (H_{\rm J})_{\alpha\beta}h^\beta for each Eq. 120 (eq:static-matrix-free-action)
         """
+        if self.xp is not np and len(coeffs) > 2:
+            return _stream_rhs(self.xp, self._apply_many, coeffs)
+        return self._apply_many(coeffs)
+
+    def _apply_many(self, coeffs):
+        """Accumulate reference terms first and protected science terms next."""
         if self._split is not None:
             return self._split.apply(coeffs, many=True)
         if self.xp is np and hasattr(self.reference, "operators"):
@@ -859,8 +785,10 @@ class JointNormalOperator:
             \mathcal M^{\ell m}(\mathscr b)\,S_m(\mathscr b)
         """
         out = self.reference.rhs(reference_images)
-        for exposure in self.weighted_science_exposures:
-            out = out + exposure.rhs()
+        members = self.weighted_science_exposures
+        ops = [getattr(member, "op", None) for member in members]
+        for term in _setup_terms(lambda member: member.rhs(), members, ops):
+            out = out + term
         return out
 
     def diag(self):
@@ -876,8 +804,10 @@ class JointNormalOperator:
                    relative ridge is scaled
         """
         d = self.reference.diag()
-        for exposure in self.weighted_science_exposures:
-            d = d + exposure.normal_term_diag()
+        members = self.weighted_science_exposures
+        ops = [getattr(member, "op", None) for member in members]
+        for term in _setup_terms(lambda member: member.normal_term_diag(), members, ops):
+            d = d + term
         # exactly symmetric under k -> -k when every term is packed
         # (`operators.real_structure_diagonal`: the packed solves then stay
         # exactly Hermitian)
@@ -1016,62 +946,46 @@ def fit_joint(modes: ModeSet, references: list[ReferenceExposure],
               sciences: list[ScienceExposure], positions,
               config: SceneFitConfig | None = None, xp=None,
               ) -> JointSceneModel:
-    r"""Fit the static scene jointly to the reference and science
-    exposures, with the three amplitudes of every science exposure's
-    adopted template triplet profiled out exactly (the joint
-    construction, paper Sec. 4.1; computable form Sec. 5.3).
+    r"""Fit the static scene jointly to reference and science exposures (Secs. 4.1, 5.3).
 
-    The reference and science lists represent independent observations.
-    Repeated object identities within either list or across the two roles
-    are rejected. Reusing a fitted science member for one or more difference
-    products remains valid; it is not another entry in the fit.
-
-    A science exposure whose adopted template has no valid pixel under it
-    (t^H Xi~^{-1} t exactly zero) does not stop the fit: it stays in the
-    list at its place as a scene-only member
-    (`WeightedScienceExposure.scene_only`).  With nothing to remove, its
-    weighting operator is the plain inverse variance Xi~^{-1}, exactly a
-    reference exposure's term, so the fit equals the one with that
-    exposure passed among the references.  Its transient flux, flux error,
-    photometric weight and leverage do not exist (photometry refuses
-    them); its difference and the difference's covariance remain
-    available, and every other member is fitted and measured as usual.
-    One WARNING is logged per scene-only member, and the model lists them
-    in ``scene_only_members``.  A supported but nearly degenerate triplet
-    (Gram matrix condition above 1e12) still raises ValueError.
+    Profiles out each science exposure's adopted template triplet exactly
+    while solving the joint regularized normal system via `solve.ridged_solve`
+    (Eqs. "static-refinement-workflow", "joint-refinement"). The reference and
+    science lists must represent independent observations; duplicate exposure
+    object identities within or across ``references`` and ``sciences`` are
+    rejected (reusing a fitted science member for downstream difference
+    products remains valid).
 
     Parameters
     ----------
-    modes      : ModeSet of the tile.
-    references : list of ReferenceExposure (transient-free).
-    sciences   : list of ScienceExposure; each carries a transient
-                 term at the adopted position.
-    positions  : the adopted transient position(s) x-check_{*,b} on the
-                 shared plane (paper Sec. 2.3, Eq. "joint-adopted-template"):
-                 (n_science, 2) for one adopted position per exposure,
-                 or (2,) for one position shared by every science
-                 exposure (the common sky coordinate of Sec. 2).  The
-                 position comes from outside the fit -- an external
-                 measurement, one of the two sources Sec. 2.3 names; the
-                 triplet makes a first-order position error harmless
-                 (Eq. "joint-shift-tangent").
-    config     : SceneFitConfig (ridge, refine, tolerances, engine for
-                 the reference part).
-    xp         : numpy (default) or cupy.
-    The absolute ridge follows the relative convention on the JOINT
-    normal matrix, lambda = ridge x mean band diagonal of H_J.  The
-    solve is the Sec. 5.3 workflow of Eq. "static-refinement-workflow"
-    (Eq. "joint-refinement"), ``solve.ridged_solve``:
-    Jacobi-preconditioned CG on diag(H_{J,lam}), round 0 from zero, and
-    each refinement round solved for its increment
-    r = rho_J - H_J f_{iota-1} from zero, with its tolerance relative to
-    |r|.  Every round is judged by its true residual and raises
-    `solve.ConvergenceError` when it misses ``config.tol``, unless
-    ``config.allow_unconverged``.  At ridge = 0 the solve runs
-    unpreconditioned from zero, yielding the Moore-Penrose solution of
-    Eq. "joint-scene-solution", and the rounds are skipped.  Returns a
-    `JointSceneModel`; form each exposure's difference with
-    ``undula.subtract`` and measure with ``undula.measure_flux``.
+    modes : ModeSet
+        Retained Fourier mode set of the tile.
+    references : list of ReferenceExposure
+        Transient-free reference exposures.
+    sciences : list of ScienceExposure
+        Science exposures joining the fit. Any exposure with
+        ``t^H Xi~^{-1} t == 0`` stays in place as a scene-only member
+        (``WeightedScienceExposure.scene_only``, logged once and listed in
+        ``scene_only_members``); a supported triplet with Gram condition
+        ``> 1e12`` raises ``ValueError``.
+    positions : array-like, shape (2,) or (n_science, 2)
+        Externally measured adopted transient position(s) ``x-check_{*,b}`` on
+        the shared plane (Sec. 2.3, Eqs. "joint-adopted-template",
+        "joint-shift-tangent"): one shared position or one per science
+        exposure.
+    config : SceneFitConfig or None, optional
+        Fit configuration. The absolute ridge scales by the mean band diagonal
+        of ``H_J``; ``ridge=0`` runs unpreconditioned CG from zero for the
+        Moore-Penrose solution (Eq. "joint-scene-solution") with refinement
+        skipped. Every round is checked on its true residual.
+    xp : module, optional
+        Array module (``numpy`` by default, or ``cupy``).
+
+    Returns
+    -------
+    JointSceneModel
+        Fitted joint model for downstream `undula.subtract` and
+        `undula.measure_flux`.
 
     Paper
     -----
@@ -1122,14 +1036,16 @@ def fit_joint(modes: ModeSet, references: list[ReferenceExposure],
     pool = _fit_streams(xp, config.gpu_streams, len(references) + n_sci)
     ref_ops, ref_normal = _build_reference_operators(
         modes, references, config, xp, streams=pool)
-    weighted = [WeightedScienceExposure(
-        modes, s, x_adopted, xp=xp, backend=config.nufft_backend,
-        eps=config.nufft_eps,
-        dtype="complex128",
-        upsampfac=config.nufft_upsampfac,
-        real_structure=getattr(config, "real_structure", False),
-        stream=(pool[(len(ref_ops) + b) % len(pool)] if pool else None))
-        for b, (s, x_adopted) in enumerate(zip(sciences, pos))]
+
+    def build(job):
+        b, science = job
+        stream = pool[(len(ref_ops) + b) % len(pool)] if pool else None
+        return WeightedScienceExposure(
+            modes, science, pos[b], xp=xp, backend=config.nufft_backend,
+            eps=config.nufft_eps, dtype="complex128", upsampfac=config.nufft_upsampfac,
+            real_structure=getattr(config, "real_structure", False), stream=stream)
+
+    weighted = _initialize_exposures(build, modes, sciences, config, xp)
     scene_only = [b for b, member in enumerate(weighted) if member.scene_only]
     for b in scene_only:
         logger.warning("joint fit: science exposure %d is a scene-only member (%s): it "

@@ -2,7 +2,7 @@
   <img src=".github/undula-banner.svg" alt="UNDULA logo" width="1440">
 </p>
 
-# UNDULA
+# UNDULA 0.7.5
 
 **Undersampled Native-pixel Differencing Using a Linear Algorithm**
 
@@ -14,6 +14,10 @@ photometry on the delivered difference image. No input pixel is resampled.
 The matrix-free solver runs in double precision on an NVIDIA GPU, the route for
 real data. Roman WFI, JWST and other undersampled imaging motivate the
 framework.
+
+The [changes in 0.7.5](CHANGELOG.md) (2026-12-12) concern the compilation and
+application of the responses, local whitening and photometry. The estimator
+and the stopping rule of the scene fit are unchanged.
 
 ## Install
 

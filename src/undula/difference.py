@@ -287,11 +287,32 @@ class DifferenceResult:
           t_\ell:=\mathring{B}_{\ell\alpha}\vartheta^\alpha(\bm x_\star)
             =\mathring{K}_\ell(\bm x_\star)
         """
+        triplet = self._saved_columns(x_adopted)
+        if triplet is not None:
+            return triplet[:, 0].reshape(self.shape) * flux
         xp = self.model.xp
         coeff = xp.asarray(self.model.modes.point_source(x_adopted))
         t_adopted = self._tr_op.apply(coeff).real
         t_adopted = t_adopted.get() if hasattr(t_adopted, "get") else t_adopted
         return np.asarray(t_adopted).reshape(self.shape) * flux
+
+    def _saved_columns(self, position):
+        """The last rendered triplet, or the joint fit's triplet at its adopted point."""
+        if type(self._tr_op) is not ResponseOperator:
+            return None
+        if hasattr(self._tr_op.nufft, "_check_device"):
+            self._tr_op.nufft._check_device()
+        point, columns = self._cache.get("triplet", (None, None))
+        if columns is not None and np.array_equal(position, point):
+            return columns
+        member = self.weighted_science_exposure
+        if (member is not None and getattr(member, "transient_op", None) is self._tr_op
+                and not member.scene_only and np.array_equal(position, member.x_adopted)):
+            columns = member.T.real
+            if hasattr(columns, "get"):
+                columns = columns.get()
+            return np.asarray(columns, float)
+        return None
 
     def template_columns(self, x_adopted):
         r"""The adopted template triplet T_{lc}, c = 1, 2, 3, of Sec. 2.3
@@ -330,12 +351,18 @@ class DifferenceResult:
           T_{\ell 3}:=\partial_2\mathring{K}_\ell(\check{\bm x}_{\star,b})
         """
         x_adopted = np.asarray(x_adopted, float)
+        triplet = self._saved_columns(x_adopted)
+        if triplet is not None:
+            return triplet.copy(), ["flux", "dx", "dy"]
         xp = self.model.xp
         cols = template_position_columns(self.model.modes, self._tr_op,
                                          x_adopted, xp=xp)
         host = [np.asarray(c.get() if hasattr(c, "get") else c, float).ravel()
                 for c in cols]
-        return np.stack(host, axis=1), ["flux", "dx", "dy"]
+        triplet = np.stack(host, axis=1)
+        if type(self._tr_op) is ResponseOperator:
+            self._cache["triplet"] = x_adopted.copy(), triplet.copy()
+        return triplet, ["flux", "dx", "dy"]
 
 
 def template_position_columns(modes, transient_op, x, xp=None):
@@ -374,6 +401,12 @@ def template_position_columns(modes, transient_op, x, xp=None):
     x = np.asarray(x, float)
     vartheta = modes.point_source(x)          # vartheta(x), (side, side)
     cols = [transient_op.apply(xp.asarray(vartheta)).real]    # T_{l1} = t-check
+    return cols + _template_derivatives(modes, transient_op, vartheta, xp)
+
+
+def _template_derivatives(modes, transient_op, vartheta, xp):
+    """The two derivative columns of the same point source as the flux column."""
+    cols = []
     NUx, NUy = modes.freqs
     for nu in (NUx, NUy):                     # T_{l2}, T_{l3} = partial_i K-ring
         cols.append(transient_op.apply(

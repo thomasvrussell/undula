@@ -1,87 +1,57 @@
-r"""UNDULA: scene-blind bias-controlled difference imaging on native detector pixels.
+r"""UNDULA: scene-blind bias-controlled difference imaging on native pixels.
 
-UNDULA implements the estimator of Hu et al. (2026), "Bias-Controlled Difference
-Imaging for Undersampled Space-Based Observations": a static scene,
-represented by a finite set of Fourier modes on a shared tangent plane,
-is fitted by generalized least squares through each exposure's own WCS
-and effective PSF, then rendered through the science exposure's response
-and subtracted.  No input pixel is ever resampled; with the exact
-solution choice the difference is unbiased for every static scene when
-Null(A) lies in Null(B) (Sec. 3.1), and the regularized fit computed here
-(Section 5) keeps its bias controlled by (lambda, k) (Sec. 3.6).  Two
-constructions are implemented in parallel:
+Implements the estimator of Hu et al. (2026), "Bias-Controlled Difference
+Imaging for Undersampled Space-Based Observations". A static scene represented
+by a finite Fourier mode set on a shared tangent plane is fitted via
+generalized least squares through each exposure's own WCS and effective PSF,
+rendered onto the native science pixels, and subtracted without resampling any
+input pixel. Under the exact solution choice the difference is unbiased when
+``Null(A) <= Null(B)`` (Sec. 3.1); the regularized fit computed here (Sec. 5)
+controls static-scene bias via ``(lambda, k)`` (Sec. 3.6).
 
-* the REFERENCE-ONLY construction (paper Section 3, computed as in
-  Section 5): the scene is fitted to the reference exposures alone --
-  ``fit_reference``;
-* the JOINT construction (paper Section 4, computed as in Section 5): the science
-  exposures join the fit, each with the three amplitudes of its adopted
-  template triplet (Eq. "joint-tangent-columns") profiled out exactly
-  through the weighting operator of Eq. "joint-deflated-precision"
-  -- ``fit_joint``.  The triplet is the only supported template set.
+Constructions
+-------------
+- Reference-only (`fit_reference`, Secs. 3 and 5): fits the static scene to
+  reference exposures alone.
+- Joint (`fit_joint`, Secs. 4 and 5): includes science exposures in the fit
+  while profiling out each member's adopted template triplet
+  (Eq. "joint-tangent-columns") via the weighting operator of
+  Eq. "joint-deflated-precision".
 
-Both deliver a regularized fit (ridge + iterated-Tikhonov refinement,
-Sections 3.2, 4.1 and 5.3) whose statistics -- difference covariance,
-covariance-aware photometry, S/N retention, scene-independent
-whitening -- are propagated matrix-free through the actions of Table 1
-(Section 5); the cross-epoch flux covariances of Eqs. "crossepoch" /
-"joint-crossepoch" are estimated by the Monte Carlo ensemble of Sec. 5.7.
+Both constructions use ridge regularization with iterated-Tikhonov refinement
+(Secs. 3.2, 4.1, 5.3) and matrix-free uncertainty propagation through the
+actions of Table 1 (Sec. 5). Cross-epoch flux covariances (Eqs. "crossepoch",
+"joint-crossepoch") are estimated via Monte Carlo (Sec. 5.7).
 
-Reading order (each module's docstring states the equations it implements):
+Module Overview
+---------------
+- ``modes``, ``geometry``, ``nufft``, ``response``, ``noise`` :
+  Tangent-plane geometry, retained Fourier modes, NUFFT backends, SVD
+  ePSF compression, and per-pixel noise models.
+- ``operators``, ``solve``, ``reference``, ``joint`` :
+  Matrix-free response/normal operators, preconditioned CG with refinement
+  (``Q_{lam,k}``), and reference-only / joint scene fits.
+- ``difference``, ``detection``, ``whitening``, ``exact_whitening`` :
+  Native subtraction, complete-response detection scores, production
+  local-stationary whitening (Sec. 5.5, check in Sec. 6.2) / identity mode,
+  and exact Lanczos/dense whitening baselines (Secs. 3.5, 4.4).
+- ``photometry``, ``mc``, ``diagnostics``, ``oracle`` :
+  Matrix-free difference covariances (Sec. 5.4), covariance-aware photometry
+  and S/N retention (Secs. 3.4, 4.3, 5.6), Monte Carlo noise propagation and
+  leverage scores (Secs. 5.7, 6.1), bias diagnostics, and dense test oracles.
+- ``preparation``, ``io/``, ``workflow``, ``policy`` :
+  ePSF preparation, WCS offset handling, level-2 FITS/STPSF/position I/O,
+  end-to-end workflows (Sec. 5 (sec:computation)), and production policies.
 
-    modes.py       -- the fundamental tile and retained Fourier mode set
-    geometry.py    -- exposure geometry on the shared tangent plane
-    nufft.py       -- NUFFT backends (finufft / cufinufft / pure-numpy)
-    response.py    -- pixel response transfer, SVD-compressed varying ePSF
-    noise.py       -- per-pixel diagonal scene-independent and physical
-                      variances, and masks
-    operators.py   -- matrix-free response operators A, B and diagonals
-    solve.py       -- preconditioned CG, ridge, refinement, Q_{lam,k}
-    reference.py   -- the reference-only static-scene fit
-    joint.py       -- the joint static-scene fit (the weighting operator M)
-    detection.py   -- complete-response scores at arbitrary trial positions
-    difference.py  -- rendering onto the science exposure; the difference
-    photometry.py  -- difference covariances (Sec. 5.4), covariance-aware
-                      flux and zeta (Secs. 3.4 and 4.3), the computable
-                      weight of Sec. 5.6
-    mc.py          -- Monte Carlo noise propagation (Sec. 5.7) and the
-                      leverage score (Sec. 6.1)
-    whitening.py   -- the local-stationary whitening of Sec. 5.5 (the
-                      adopted V-bullet), built DETERMINISTICALLY from
-                      exact covariance columns, its check (Sec. 6.2), and
-                      the identity V = I of the workflow's second mode;
-                      ensemble estimates are used only for validation
-    exact_whitening.py -- the exact whitening of Secs. 3.5 and 4.4 (full-frame
-                      Lanczos + dense stamps): certification baselines
-    diagnostics.py -- the flux bias of the delivered difference at the
-                      fitted scene and its noise (beyond the paper), the
-                      static-scene fit's operators at explicitly fixed
-                      settings, and an opt-in Fourier-tail check of the
-                      transported responses
-    oracle.py      -- dense reference implementations (for tests)
-    io/            -- calibrated level-2 images, the NIRCam / WFI STPSF
-                      recipes, effective-PSF storage and native
-                      source-position fitting (io/position.py);
-                      io/level2.py reads calibrated level-2 products
-                      (its pieces are in io/_level2/)
-    preparation.py -- the effective PSF at its source positions and the
-                      WCS offset vector (space-telescope note notation,
-                      not the paper's)
-    workflow.py    -- the end-to-end level-2 flow: the computational flow
-                      of Section 5 (sec:computation); its pieces are in
-                      _workflow/
-    policy.py      -- the shared production policy record (fixed production
-                      operating settings)
-
-Paper blocks write the paper's bullet accent as ``X^\bullet`` and its
-fitted-exposure label as ``\mathscr b``.
-
-`import undula` stays light: subpackages import numpy only; GPU (cupy,
-cufinufft) is an optional extra, and astropy (installed with GalSim) and
-GalSim are imported lazily where used.
+Notes
+-----
+In ``Paper`` docstring blocks, the paper's bullet accent is written
+``X^\bullet`` and its fitted-exposure label ``\mathscr b``. Importing
+``undula`` remains lightweight (NumPy only; CuPy/cuFINUFFT, Astropy, and
+GalSim are optional or imported lazily).
 """
 
-__version__ = "0.7.4"
+__version__ = "0.7.5"
 
 from ._banner import set_banner_enabled
 from .detection import DetectionResult, score_map, score_positions

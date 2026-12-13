@@ -112,11 +112,9 @@ _PACKED_KERNELS = {}
 #: `SceneModel.point_source_residual` or a diagnostic's rebuilt science
 #: operator -- are still guarded.  A workflow run clears it at its start
 #: (`reset_packed_monitor`) and checks it with `check_packed_global`.
-#: The per-call fold is a read-modify-write (on a device, enqueued on
-#: the caller's stream): two folds running at the same time -- two
-#: private streams, two host threads -- could drop one of the two
-#: updates (never raise a false alarm); the per-operator maxima remain
-#: exact and are checked by `check_packed`.
+#: Host threads update the shared maximum under the lock. On a GPU,
+#: updates on two private streams could still drop one of the two
+#: values. The per-operator maxima are checked by `check_packed`.
 _PACKED_GLOBAL = {}
 _PACKED_GLOBAL_LOCK = threading.Lock()
 
@@ -313,54 +311,73 @@ class _StreamScope:
         return False
 
 
+def _stream_rhs(xp, action, batch):
+    """Keep the working grids of at most two right-hand sides at a time."""
+    out = None
+    for start in range(0, len(batch), 2):
+        rows = slice(start, start + 2)
+        block = action(batch[rows])
+        if out is None:
+            out = xp.empty((len(batch), *block.shape[1:]), dtype=block.dtype)
+        out[rows] = block
+        del block
+    return out
+
+
+def _compiled_basis(basis, band):
+    """A view of an already band-limited, read-only transport expansion."""
+    if (type(basis) is not np.ndarray or basis.ndim != 2 or len(basis) < 2
+            or basis.dtype != np.complex128 or basis.shape[1] != band.size
+            or not basis.flags.c_contiguous):
+        return None
+    stack = basis.reshape(len(basis), *band.shape)
+    outside = ~band
+    if any(np.any(row[outside]) for row in stack):
+        return None
+    if stack.flags.writeable:
+        # A disk cache or a user expansion can supply a mutable workspace.
+        stack = stack.copy()
+        stack.setflags(write=False)
+    return stack
+
+
 class ResponseOperator:
-    r"""The response map of one exposure on a mode set, matrix-free
-    (the paper's A_e / B: retained sky modes -> that exposure's pixels).
+    r"""Matrix-free forward and adjoint response operator for one exposure.
+
+    Maps retained sky Fourier modes to exposure pixels (``A_e`` or ``B``,
+    Sec. 5.2) via NUFFT transforms of the exposure's transfer basis.
 
     Parameters
     ----------
-    modes    : ModeSet of the tile.
-    geometry : ExposureGeometry (positions, the exact detector-to-plane
-               mapping and detector positions; see ``undula.geometry``).
-    transfer : ConstantTransfer-like callable or VaryingTransfer.
-    weights  : optional flat (Nsamp,) GLS weight vector w~ -- the
-               diagonal of Sigma~^{-1}. Zero suppresses weighted actions;
-               it does not declare receiving-row validity or limit kernel
-               construction. Declare invalid rows through geometry.receiver_mask
-               before building a transfer/operator. Defaults to unit weights
-               on the geometry's valid receiving rows.
-    xp       : numpy (default) or cupy.
-    backend, eps, nufft_m, nufft_sigma, upsampfac, plan_opts : NUFFT
-               construction options (upsampfac: the FINUFFT upsampling
-               factor, None for the library default; plan_opts: further
-               cuFINUFFT plan options, used on the GPU only).
-    stream   : optional cupy.cuda.Stream (GPU only) owning every launch
-               this operator makes: its cuFINUFFT plans are bound to
-               the stream and its applications run inside a
-               device-side event scope, so operators holding DISTINCT
-               streams overlap their per-exposure transforms on the
-               GPU.  Orders correctly against any
-               caller stream; no host synchronization is added.
-    real_structure : True enables the packed real-structure transforms,
-               on a GPU and with FINUFFT on the CPU: where the transport
-               field's coefficient vectors z_i^r span a real space
-               (checked once, lazily at the first application, against
-               checked thresholds), two rank terms share one complex
-               NUFFT per direction (rank 5: 3 transforms instead of 5).
-               The forward then reads the Hermitian part of the
-               coefficient grid and returns a complex pixel vector whose
-               imaginary part is exactly zero; the adjoint reads the
-               real part of the pixel vector and returns an exactly
-               Hermitian grid -- exact to NUFFT accuracy for Hermitian
-               grids and real vectors, i.e. every real-scene quantity.
-               Inactive cases (the built-in gridding on the CPU, the
-               rank-1 path, or a field failing the structure thresholds)
-               use the general route bit for bit, with the reason in
-               ``transfer_record["packed"]``.  Inputs departing from the
-               assumed symmetry are projected, not refused, and counted
-               by a monitor that never synchronizes a device
-               (`packed_report`, `check_packed`, `check_packed_global`,
-               `PACKED_INPUT_ASYMMETRY_LIMIT`).
+    modes : ModeSet
+        Retained Fourier mode grid of the tile.
+    geometry : ExposureGeometry
+        Exposure pixel positions, detector positions, and exact mapping.
+    transfer : ConstantTransfer or VaryingTransfer
+        Centered transfer representation.
+    weights : array-like, shape (Nsamp,), optional
+        Diagonal GLS weights ``diag(Sigma~^{-1})``. Zero suppresses weighted
+        actions without declaring invalid receiver rows (set invalid rows via
+        ``geometry.receiver_mask`` beforehand); defaults to unit weights on
+        valid rows.
+    xp : module, optional
+        Array module (``numpy`` by default, or ``cupy``).
+    backend, eps, nufft_m, nufft_sigma, upsampfac, plan_opts : optional
+        NUFFT backend/accuracy controls (``upsampfac=None`` uses FINUFFT's
+        default; ``plan_opts`` applies to cuFINUFFT on GPU).
+    stream : cupy.cuda.Stream or None, optional
+        Private CUDA stream binding cuFINUFFT launches inside a device-side
+        event scope so operators on distinct streams overlap without host sync.
+    real_structure : bool, default False
+        Enable packed real-structure transforms on GPU or CPU FINUFFT when the
+        transport field ``z_i^r`` spans a real subspace (lazily checked on
+        first apply), pairing two rank terms per complex NUFFT. Forward maps
+        Hermitian grids to real pixel vectors and adjoint maps real vectors to
+        Hermitian grids to NUFFT accuracy; asymmetric inputs are projected and
+        monitored without device sync (`packed_report`, `check_packed`,
+        `check_packed_global`, `PACKED_INPUT_ASYMMETRY_LIMIT`). Inactive cases
+        stay bit-for-bit on the general route (reason in
+        ``transfer_record['packed']``).
 
     Paper
     -----
@@ -443,6 +460,9 @@ class ResponseOperator:
                 "response; lower eps", self.nufft_accuracy, type(self.nufft).__name__,
                 resp_tol)
         band = modes.band
+        self._host_basis = None
+        self._stack = None
+        self._basis_lock = threading.RLock()
         exact = (not geometry.is_affine
                  or (callable(getattr(transfer, "uses_exact", None))
                      and transfer.uses_exact(geometry))
@@ -487,10 +507,16 @@ class ResponseOperator:
                     "Jacobian is never used in its place")
             basis, field, rec = transfer.expansion(
                 modes.L, modes.freqs_flat, geometry, band=band.ravel())
-            self.Ws = [self.xp.asarray(
-                (np.asarray(b).reshape(modes.side, modes.side)
-                 * band).astype(self.dtype))
-                for b in basis]
+            if real_structure and isinstance(self.nufft, FinufftNufft2D):
+                self._host_basis = _compiled_basis(basis, band)
+            if self._host_basis is None:
+                self.Ws = [self.xp.asarray(
+                    (np.asarray(b).reshape(modes.side, modes.side)
+                     * band).astype(self.dtype))
+                    for b in basis]
+            else:
+                self._stack = self.xp.asarray(self._host_basis)
+                self.Ws = list(self._stack)
             U = transfer.detector_positions(geometry)
             z = np.zeros((self.nsamp, len(self.Ws)), dtype=self.dtype)
             z[active] = field(U[active])
@@ -531,19 +557,15 @@ class ResponseOperator:
         # rank-batched single-vector path (R > 1): stacked basis grids,
         # their conjugates, and the transposed coefficient fields, so
         # one n_trans=R NUFFT replaces R single transforms per apply
+        self._ZT = self._ZT_conj = self._Ws_stack_conj = None
         if self.Z is not None and len(self.Ws) > 1:
-            self._Ws_stack = self.xp.stack(self.Ws)
-            # Individual basis access shares the batch storage; basis values
-            # are read-only throughout operator application.
-            self.Ws = [self._Ws_stack[r] for r in range(len(self.Ws))]
-            self._Ws_stack_conj = self.xp.conj(self._Ws_stack)
+            if self._stack is None:
+                self._stack = self.xp.stack(self.Ws)
+                self.Ws = list(self._stack)
             self._ZT = self.xp.ascontiguousarray(self.Z.T)
-            self._ZT_conj = self.xp.conj(self._ZT)
-        else:
-            self._Ws_stack = None
-            self._Ws_stack_conj = None
-            self._ZT = None
-            self._ZT_conj = None
+            if not real_structure:
+                self._Ws_stack_conj = self.xp.conj(self._stack)
+                self._ZT_conj = self.xp.conj(self._ZT)
         # the packed real-structure route: None until the lazy activation
         # at the first application, then False (inactive) or a dict of
         # arrays on this operator's backend; on a GPU its monitor's running
@@ -576,7 +598,41 @@ class ResponseOperator:
 
     @property
     def rank(self) -> int:
-        return len(self.Ws)
+        return len(self._host_basis) if self._host_basis is not None else len(self.Ws)
+
+    # Lazy GPU basis state machine (_host_basis, _stack, _rows): after the
+    # packed Hermitian grids are built, _release_device_basis() evicts _stack
+    # and _rows from VRAM (~130-165 MB/exposure saved), and _Ws_stack / Ws lazily
+    # re-upload from _host_basis under _basis_lock only if unrotated grids are
+    # later requested.
+    @property
+    def _Ws_stack(self):
+        """Restore the exact unrotated grids on their own device when needed."""
+        if self._host_basis is None:
+            return self._stack
+        with self._basis_lock:
+            if self._stack is None:
+                self.nufft._check_device()
+                self._stack = self.xp.asarray(self._host_basis)
+            return self._stack
+
+    @property
+    def Ws(self):
+        """The rank terms, as views of the original response grids."""
+        with self._basis_lock:
+            if self._rows is None:
+                self._rows = list(self._Ws_stack)
+            return self._rows
+
+    @Ws.setter
+    def Ws(self, rows):
+        self._rows = rows
+
+    def _release_device_basis(self):
+        """After rotation the packed actions need only the Hermitian grids."""
+        if self.xp is not np and self._host_basis is not None and self._packed_state:
+            with self._basis_lock:
+                self._stack = self._rows = None
 
     def replicate(self, device_id):
         r"""A copy of this operator on another CUDA device (GPU only): the
@@ -614,6 +670,7 @@ class ResponseOperator:
                 self.stream.synchronize()
         new = object.__new__(type(self))
         new.__dict__.update(self.__dict__)
+        new._basis_lock = threading.RLock()
         with cuda.Device(device_id):
             def move(a):
                 if a is None:
@@ -629,13 +686,17 @@ class ResponseOperator:
             new.nufft = self.nufft.replicate()
             new.weights = move(self.weights)
             new.Z = move(self.Z)
-            if self._Ws_stack is not None:
-                new._Ws_stack = move(self._Ws_stack)
-                new.Ws = [new._Ws_stack[r] for r in range(self.rank)]
+            if st is not None and self._host_basis is not None:
+                # A released home basis must not be restored on the replica device.
+                new._stack = new._rows = None
+                new._ZT = cp.ascontiguousarray(new.Z.T)
+            elif self._Ws_stack is not None:
+                new._stack = move(self._Ws_stack)
+                new.Ws = list(new._stack)
                 new._ZT = cp.ascontiguousarray(new.Z.T)
             else:
                 new.Ws = [move(w) for w in self.Ws]
-                new._Ws_stack = None
+                new._stack = None
                 new._ZT = None
             if st is None:
                 # the general route is the copy's working route: keep its
@@ -691,7 +752,13 @@ class ResponseOperator:
         the dict of this backend's arrays while active, None otherwise."""
         st = self._packed_state
         if st is None:
-            st = self._packed_state = self._prepare_packed()
+            with self._basis_lock:
+                if self._packed_state is None:
+                    if hasattr(self.nufft, "_check_device"):
+                        self.nufft._check_device()
+                    self._packed_state = self._prepare_packed()
+                    self._release_device_basis()
+                st = self._packed_state
         return st or None
 
     def _prepare_packed(self):
@@ -768,13 +835,8 @@ class ResponseOperator:
         else:
             st.update(Zr=cp.ascontiguousarray(cp.asarray(Zr, dtype=cp.float64)),
                       Wh=Wh, kernels=_packed_kernels(cp))
-        # Memory: the packed route needs only the stacked basis and
-        # the coefficient fields, so its activation releases the general
-        # route's conjugate copies (each R x side^2 complex128, ~130 MB
-        # at L = 512, ~2 GB over a run's ~15 operators, on top of Wh).
-        # The general adjoint paths -- afterwards reachable only by
-        # inputs off the packed shapes -- recompute the conjugates on
-        # demand through `_conj_stacks`, never caching them again.
+        # The general adjoint paths for inputs off the packed shapes
+        # obtain the conjugates on demand through `_conj_stacks`, never caching them again.
         self._Ws_stack_conj = None
         self._ZT_conj = None
         self._packed_asym = cp.zeros((), dtype=cp.float64)
@@ -819,6 +881,8 @@ class ResponseOperator:
         (`_watch_flags`; checking only the first exposure avoids paying the
         device monitor cost on every operator)."""
         cp = self.xp
+        if len(coeffs) > 2:
+            return _stream_rhs(cp, lambda block: self._packed_forward(st, block, watch), coeffs)
         if cp is np:
             return self._packed_host_forward(st, coeffs, watch)
         X = cp.ascontiguousarray(coeffs, dtype=cp.complex128)
@@ -841,6 +905,8 @@ class ResponseOperator:
         each input acts, and each complex type-1 transform carries two
         real rank terms."""
         cp = self.xp
+        if len(vals) > 2:
+            return _stream_rhs(cp, lambda block: self._packed_backward(st, block), vals)
         if cp is np:
             return self._packed_host_backward(st, vals)
         if cp.iscomplexobj(vals):
@@ -883,7 +949,8 @@ class ResponseOperator:
                     for d, r in zip(deviation, reference))
         np.maximum(self._packed_asym, worst, out=self._packed_asym)
         g = _packed_global(np)
-        np.maximum(g, worst, out=g)
+        with _PACKED_GLOBAL_LOCK:
+            np.maximum(g, worst, out=g)
 
     def _packed_host_forward(self, st, coeffs, watch):
         """`_packed_forward` on the numpy backend."""
@@ -1299,10 +1366,16 @@ class ResponseOperator:
         if self.Z is None:
             return xp.abs(self.Ws[0]) ** 2 * float(g.sum())
         F = self.Z.conj().T @ (g[:, None] * self.Z)
-        d = xp.zeros(self.Ws[0].shape, dtype=float)
-        for r in range(self.rank):
-            for s in range(self.rank):
-                d = d + (F[r, s] * xp.conj(self.Ws[r]) * self.Ws[s]).real
+        rows = self.Ws
+        d = xp.zeros(rows[0].shape, dtype=float)
+        product = xp.empty(d.shape, dtype=self.dtype)
+        for r, row in enumerate(rows):
+            conjugate = xp.conj(row)
+            for s, column in enumerate(rows):
+                xp.multiply(F[r, s], conjugate, out=product)
+                product *= column
+                d += product.real
+        self._release_device_basis()
         return d
 
     @property
@@ -1314,6 +1387,7 @@ class ResponseOperator:
 
 _CPU_POOL = None
 _CPU_POOL_LOCK = threading.Lock()
+_CPU_WORKER = threading.local()
 _OPENBLAS = None                  # numpy's BLAS is OpenBLAS (read once)
 
 
@@ -1372,6 +1446,11 @@ def cpu_action_threads(n_terms):
     return max(1, min(int(n_terms), available))
 
 
+def _enter_cpu_worker():
+    """An exposure worker evaluates its own nested maps on the same thread."""
+    _CPU_WORKER.active = True
+
+
 def _cpu_map(fn, members):
     """``[fn(member) for member in members]``, on worker threads when
     `cpu_action_threads` allows.  The results come back in the order of
@@ -1379,16 +1458,33 @@ def _cpu_map(fn, members):
     global _CPU_POOL
     members = list(members)
     workers = cpu_action_threads(len(members))
-    if workers <= 1:
+    if workers <= 1 or getattr(_CPU_WORKER, "active", False):
         return [fn(member) for member in members]
     with _CPU_POOL_LOCK:
         if _CPU_POOL is None or _CPU_POOL._max_workers < workers:
             from concurrent.futures import ThreadPoolExecutor
 
-            _CPU_POOL = ThreadPoolExecutor(max_workers=workers,
+            _CPU_POOL = ThreadPoolExecutor(max_workers=workers, initializer=_enter_cpu_worker,
                                            thread_name_prefix="undula-cpu")
         pool = _CPU_POOL
     return list(pool.map(fn, members))
+
+
+def _map_setup(fn, entries, side):
+    """Bound the simultaneous rank stacks during operator setup, in exposure order."""
+    entries = list(entries)
+    capacity = max(1, (1 << 23) // side**2)
+    for start in range(0, len(entries), capacity):
+        yield from _cpu_map(fn, entries[start:start + capacity])
+
+
+def _setup_terms(fn, entries, operators):
+    """Share a warm CPU setup across independent compiled operators only."""
+    if (operators and len({id(op) for op in operators}) == len(operators)
+            and all(type(op) is ResponseOperator and op.xp is np
+                    and op._host_basis is not None for op in operators)):
+        return _map_setup(fn, entries, operators[0].modes.side)
+    return map(fn, entries)
 
 
 def _watch_flags(members):
@@ -1715,6 +1811,12 @@ class NormalOperator:
           returns      H_{\alpha\beta}h^\beta for each, action S1 of Table 1 (tab:actions)
                        Eq. 120 (eq:static-matrix-free-action)
         """
+        if self.xp is not np and len(coeffs) > 2:
+            return _stream_rhs(self.xp, self._apply_many, coeffs)
+        return self._apply_many(coeffs)
+
+    def _apply_many(self, coeffs):
+        """Sum the exposure terms of this batch in the scalar action's order."""
         if self._split is not None:
             return self._split.apply(coeffs, many=True)
         if self.xp is np:
@@ -1758,16 +1860,20 @@ class NormalOperator:
           \rho_\alpha = A_{i\alpha}^*(\widetilde\Sigma^{-1})^{ij}R_j
         """
         xp = self.xp
-        summands = []
-        for op, im in zip(self.operators, images, strict=True):
+
+        def adjoint(entry):
+            op, im = entry
             y = xp.asarray(np.asarray(im, float).ravel())
             if y.shape[0] != op.nsamp:
                 raise ValueError(
                     f"image has {y.shape[0]} pixels, exposure has {op.nsamp}"
                 )
-            summands.append(op.adjoint_weighted(y))
-        out = summands[0]
-        for part in summands[1:]:
+            return op.adjoint_weighted(y)
+
+        entries = zip(self.operators, images, strict=True)
+        terms = _setup_terms(adjoint, entries, self.operators)
+        out = next(terms)
+        for part in terms:
             out = out + part
         return out
 
@@ -1785,9 +1891,16 @@ class NormalOperator:
           mean of this diagonal over the band (`undula.reference.absolute_ridge`); the
           demonstration sections quote \lambda in this convention.
         """
-        d = self.operators[0].normal_term_diag()
-        for op in self.operators[1:]:
-            d = d + op.normal_term_diag()
+        def diagonal(op):
+            term = op.normal_term_diag()
+            if type(op) is ResponseOperator and op.xp is np and op._host_basis is not None:
+                op._packed_route()
+            return term
+
+        terms = _setup_terms(diagonal, self.operators, self.operators)
+        d = next(terms)
+        for term in terms:
+            d = d + term
         # exactly symmetric under k -> -k when every exposure is packed
         return real_structure_diagonal(self.operators, d)
 

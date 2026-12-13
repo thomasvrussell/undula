@@ -1,132 +1,57 @@
-"""Pixel-response transfers: the centered transfer function W of Eq.
-"static-centered-transfer", its full-map quadrature, and SVD compression.
+"""Pixel-response transfers, full-map transport quadrature, and SVD compression.
 
-The response of pixel i to scene mode nu factorizes as
-W_i(nu) e^{2 pi i nu . x_i} (paper Eq. "static-centered-transfer" for a
-reference pixel, Eq. "science-centered-transfer" for a science pixel,
-Sec. 5.1): the phase carries the exact sample position x_i = Gamma(u_i),
-and W_i is the Fourier transform of the recentred effective kernel
-transported to the plane by the FULL inverse map (Eq. "kernel-transport",
-with the change of variables of Eq. "scene-transport").
+Implements the centered transfer function ``W_i(nu)`` of Sec. 5.1
+(Eqs. "static-centered-transfer", "science-centered-transfer"), where pixel
+``i`` responds to scene mode ``nu`` as ``W_i(nu) e^{2 pi i nu . x_i}``. The
+phase factor carries the exact pixel center ``x_i = Gamma(u_i)``, while
+``W_i`` is the Fourier transform of the recentred effective kernel transported
+through the full inverse map (Eqs. "kernel-transport", "scene-transport"):
 
-Full-map transport. With x = Gamma(u) the
-profile factor of pixel (or build node) i at detector position u is
+    W_i(nu) = sum_k P_{u_k}(delta_k) hx * hy * j(u_k) / Omega_geo,i
+              * exp(2 pi i nu . (Gamma(u_k) - Gamma(u)))
 
-    W_i(nu) = sum_k P_{u_k}(delta_k) hx * hy j(u_k) / Omega_geo,i
-              exp(2 pi i nu . (Gamma(u_k) - Gamma(u))),
+where ``delta_k = pixel center - source position`` (detector pixels),
+``u_k = u - delta_k`` is the source coordinate (gridded ePSFs are bilinearly
+interpolated at each ``u_k``, never frozen at ``u``), ``hx * hy`` is the
+sample cell area, ``j(u) = |det D Gamma(u)|`` is the transport area factor,
+and ``Omega_geo,i`` is the receiving pixel's geometric solid angle (steradians
+when spherical footprints are provided by the geometry, as in the level-2
+workflow; ``j(u_i)`` otherwise). UNDULA expects calibrated
+surface-brightness images (convert count-rate images first via
+`undula.io.count_rate_to_surface_brightness`). No Jacobian linearization enters
+the transport; "exact" in internal path names refers to evaluating the full
+supplied map rather than a local affine approximation.
 
-a sum over the samples of the detector-frame kernel: stamp offsets
-delta_k = pixel centre - source position (detector px, the ePSF
-convention), source positions u_k = u - delta_k, the ePSF value
-P_{u_k}(delta_k) of the SOURCE position u_k (a gridded ePSF is
-interpolated bilinearly at each u_k, not once at the pixel), the cell
-area hx * hy of a rectangular sample, the local area factor
-j(u) = |det D Gamma(u)| of Eq. "scene-transport", and the pixelwise unit
-conversion of Sec. 2.1: the division by Omega_geo,i, the geometric solid
-angle of the receiving pixel (kappa_i(r) = e_r(u_i - r) / Omega_geo,i),
-for calibrated surface-brightness images. UNDULA takes surface-brightness
-images only; a flat-fielded count-rate product is converted first with
-`undula.io.count_rate_to_surface_brightness` (B_i = P U_i). On a real
-WCS Omega_geo,i is in steradians. This divisor is independent of the
-transport Jacobian j(u). A synthetic geometry has no sky and measures it
-by the pixel's area on the plane, Omega_geo,i = j(u_i). Every sample is
-mapped through the exact Gamma; no Jacobian linearization enters. For an
-affine Gamma and no distinct geometric
-solid angle, this is exactly P(J^T nu). That constant-transfer affine case
-retains the rank-1 path. A distinct geometric solid angle requires the exact path even when
-the transport map is affine.
+Representations
+---------------
+- `ConstantTransfer` : One exposure-wide ePSF. Uses the rank-1 shortcut
+  ``W(nu) = func(J^T nu)`` only on an affine geometry without a distinct
+  geometric solid angle; non-affine or real-WCS geometries use exact node
+  quadrature and SVD compression (requiring a real-space kernel).
+- `VaryingTransfer` / `GriddedEPSFTransfer` : Separable truncated-SVD
+  expansion ``W_i(nu) ~= sum_r z_i^r calW_r(nu)``
+  (Eqs. "static-transfer-compression", "science-transfer-compression"). Build
+  nodes sit on the stamp's oversampled detector lattice over the exposure's
+  detector bounding box, evaluating ``Gamma`` and 4th-order finite-difference
+  ``j`` once per exposure, computing each node's ``W`` by type-1 NUFFT at
+  ``TRANSFER_NUFFT_EPS`` (1e-12), and interpolating ``z_i^r`` bilinearly in
+  detector coordinates (plane coordinates for the affine callable path).
 
-The kernel itself transforms only by composition, K_i = kappa_i o Gamma^{-1}.
-The Jacobian above belongs to the integration measure when evaluating W in
-native coordinates; it does not multiply K_i. "Exact" in internal path names
-means use of the full supplied map rather than a local affine replacement.
-Physical-field interpolation, finite profile support and sampling, quadrature,
-finite-difference Jacobians, NUFFT evaluation and SVD compression retain their
-own numerical errors; the path name does not certify an exact continuum model.
-
-Physical source-field nodes supply precomputed PSFs for interpolation at u_k;
-these lookups do not call an optical simulator. Taking one profile at the
-receiving position instead loses the two-position response unless the physical
-field is genuinely invariant. The separate numerical receiving-position grid
-samples and compresses the complete transported kernels, not the original
-source-centered PSFs. Neither grid nor SVD determines a source-domain boundary.
-
-Two representations of the result:
-
-`ConstantTransfer`  -- one exposure-wide ePSF.  On an affine geometry
-                       with no distinct geometric solid angle
-                       W(nu) = func(J^T nu) (one grid, rank 1); on a
-                       non-affine geometry W still varies with position
-                       through Gamma, and with an explicit geometric solid
-                       angle (every real-WCS geometry) through the divisor:
-                       the exact node evaluator plus the SVD compression
-                       below are then used, which needs a real-space kernel
-                       (a stamp, `EPSFTransfer`, or ``epsf=``); a
-                       func-only transfer raises there (never a silent
-                       tile-centre fallback).
-`VaryingTransfer`   -- W_i(nu) ~= sum_{r=1..r_{W,a}} z_i^r calW_r(nu), the
-                       truncated-SVD separable expansion of the paper
-                       (Eqs. "static-transfer-compression" /
-                       "science-transfer-compression"): W is
-                       evaluated by full-map quadrature at a modest grid of build nodes,
-                       compressed by a truncated SVD whose rank is chosen
-                       to a tolerance, and its coefficients z_i^r are
-                       interpolated bilinearly to the pixels.
-                       `GriddedEPSFTransfer` holds a grid of ePSF stamps.
-
-Build nodes of the exact evaluator sit on the stamp's oversampled
-detector lattice (multiples of h), so the samples of every node lie on
-one fine detector grid per stamp origin: Gamma and j are evaluated once
-per exposure on that grid (j by the fourth-order central difference of
-the exact map with step h, error (h^4/30) max|d^5 Gamma| + 1.5
-eps_Gamma / h, below 1e-9 for a NIRCam SIP solution; exact for affine
-and analytic maps), and each node's W is one type-1 NUFFT onto the mode
-grid at tolerance ``TRANSFER_NUFFT_EPS``.  The coefficient field is bilinear in DETECTOR
-coordinates on that node grid.  Node positions are a choice of the build
-(the paper evaluates W "at a modest grid of tile positions").  This is the
-paper's approximation of Eq. "static-transfer-compression" (W evaluated at the
-nodes, z interpolated bilinearly between them) in the DETECTOR frame: the
-nodes span the detector bounding box of the exposure's pixels and z is
-bilinear in u, whereas the affine callable-transfer path spans the plane
-box and is bilinear in x.  On an affine map the two frames differ only by
-the node
-placement; on a distorted map the interpolation is bilinear in u, not in
-x = Gamma(u) (a different form of the same prescribed approximation, not an
-additional one).
-
-Every exact expansion records its rank, the first discarded singular
-value ratio (``truncation_``) and an interpolation-error estimate
-(``interpolation_error_``: W evaluated exactly at cell centres against
-the compressed, interpolated representation there, compared with the
-tolerance and warned about when the rank is chosen by it and misses it),
-plus the NUFFT accuracy (warned about when looser than the tolerance; FINUFFT
-and cuFINUFFT run at ``TRANSFER_NUFFT_EPS`` = 1e-12, so only a smaller
-tolerance triggers it) and
-the band guards of `band_checks` (out-of-band power beyond nu_c and the
-stamp oversampling condition os > nu_opt + nu_c ||J||, on every fiducial
-stamp of a grid).  A transfer given only as a function
-(``ConstantTransfer(func)``, ``VaryingTransfer(func)``) gets the same
-out-of-band guard, from the function evaluated on a grid of detector
-frequencies; it has no samples, so no sampling condition applies.
-
-For the dense oracle every model-based transfer exposes
-``epsf_samples(u) -> (deltas (K, 2), values (K,), cell_area)``, the
-discrete quadrature above at detector position u (values = P_{u_k}
-(delta_k), integrated-profile values before the division by Omega_geo,i;
-cell_area = hx * hy); `exact_centered_transfer` evaluates the formula by a direct
-sum from those samples and the geometry's mapping.
-
-Physical response convention (the space-telescope note's Figures 7 and 8).
-Array transfers contain the effective PSF e_r times the detector fine-cell
-area. The source position r, the reference chief-ray landing point, remains
-at the exact array centre. The WCS offset vector c is measured only on the
-effective PSF of the WCS reference stars' spectral shape, and the geometry
-composes the WCS with H: r -> r + c once. All spectral families use that
-common geometry without moving their arrays. The division by the geometric
-solid angle of the receiving pixel enters the construction of the complete
-kernel; it is not stored with an array. Source-dependent effective PSFs are
-interpolated on their original detector mesh before transport.
-
+Diagnostics and Conventions
+---------------------------
+- Every exact expansion records ``truncation_`` (first discarded singular
+  value ratio), ``interpolation_error_`` (exact vs. compressed error at cell
+  centers, warned if tolerance is missed when ``rank is None``), NUFFT
+  accuracy, and `band_checks` (out-of-band power beyond ``nu_c`` and stamp
+  oversampling ``os > nu_opt + nu_c ||J||``).
+- Model-based transfers expose ``epsf_samples(u) -> (deltas, values, cell_area)``
+  (before division by ``Omega_geo,i``) for `exact_centered_transfer` and the
+  dense oracle.
+- Array transfers hold the effective PSF times detector fine-cell area with
+  the reference chief-ray landing point at the exact array center; all spectral
+  families share one geometry (with any WCS centroid offset ``H: r -> r + c``
+  applied in the geometry, never by shifting PSF arrays), and division by
+  ``Omega_geo,i`` enters only during kernel construction.
 """
 from __future__ import annotations
 
@@ -140,8 +65,9 @@ from concurrent import futures
 
 import numpy as np
 
+from .geometry import ReferenceChiefRayMapping, normalize_wcs_position_type
 from .geometry import WCSMapping as WCSMapping
-from .geometry import normalize_wcs_position_type
+from .preparation import _stamp_snapshot
 
 logger = logging.getLogger("undula.response")
 
@@ -582,7 +508,7 @@ class _StampModel:
             raise ValueError("the ePSF stamp contains non-finite values (NaN "
                              "or inf): a NaN would propagate silently into "
                              "every transfer; clean the stamp first")
-        self.stamps = _array_snapshot(S)
+        self.stamps = _stamp_snapshot(S)
         os_xy = _sampling_xy(oversample)
         self.oversample = float(os_xy[0]) if os_xy[0] == os_xy[1] else tuple(os_xy)
         self.step = 1.0 / os_xy
@@ -756,13 +682,14 @@ class _StampModel:
         finite stamp value) = +-0.0, and adding +-0.0 changes no bit of a
         sum that starts at +0.0 (such a sum is never -0.0). The two forms
         therefore give byte-for-byte identical results."""
-        val = np.zeros((np.size(y), np.size(x)))
-        along_x, along_y = {}, {}
+        along_x = {i: _tent_run(self.grid_x, x, i) for i in {ix for _, ix in members}}
+        along_y = {i: _tent_run(self.grid_y, y, i) for i in {iy for iy, _ in members}}
+        return self._weighted_stamp(members, along_x, along_y, (y.size, x.size), rows, cols)
+
+    def _weighted_stamp(self, members, along_x, along_y, shape, rows, cols):
+        """Sum the products of the two tent weights in fiducial order."""
+        val = np.zeros(shape)
         for iy, ix in members:
-            if ix not in along_x:
-                along_x[ix] = _tent_run(self.grid_x, x, ix)
-            if iy not in along_y:
-                along_y[iy] = _tent_run(self.grid_y, y, iy)
             (wx, run_x), (wy, run_y) = along_x[ix], along_y[iy]
             if run_x is None or run_y is None:
                 continue
@@ -803,15 +730,17 @@ class _StampModel:
                     val += weight * self.stamps[iy, ix][rows, cols]
         maximum = float(np.max(excess))
         if maximum:
-            total = float(np.abs(val).sum())
-            fraction = (float(np.abs(val[np.any(excess > 0, axis=-1)]).sum())
-                        / total if total > 0 else 0.0)
-            with self._metadata_lock:
-                self.extrapolated["max_excess_px"] = max(
-                    self.extrapolated["max_excess_px"], maximum)
-                self.extrapolated["max_weight_fraction"] = max(
-                    self.extrapolated["max_weight_fraction"], fraction)
+            self._record_excess(val, maximum, np.any(excess > 0, axis=-1))
         return val
+
+    def _record_excess(self, val, maximum, affected):
+        """Update the continuation diagnostics of this physical field."""
+        total = float(np.abs(val).sum())
+        fraction = float(np.abs(val[affected]).sum()) / total if total > 0 else 0.0
+        with self._metadata_lock:
+            record = self.extrapolated
+            record["max_excess_px"] = max(record["max_excess_px"], maximum)
+            record["max_weight_fraction"] = max(record["max_weight_fraction"], fraction)
 
     def support(self, iy, ix):
         """((xlo, xhi), (ylo, yhi)): the source positions where fiducial
@@ -952,6 +881,19 @@ class _AnalyticEPSFModel:
 
 
 # ------------------------------------------------------ transfer classes
+def _frequency_key(nu):
+    """Represent a Cartesian grid by its axes only when every bit agrees."""
+    side = int(np.sqrt(len(nu)))
+    if side and nu.shape == (side * side, 2) and nu.dtype == np.float64:
+        # View float64 as uint64 bit patterns so -0.0/+0.0 and NaN payloads
+        # are keyed by exact bitwise equality rather than float equality.
+        bits = nu.view(np.uint64).reshape(side, side, 2)
+        x, y = bits[0, :, 0], bits[:, 0, 1]
+        if np.all(bits[..., 0] == x) and np.all(bits[..., 1] == y[:, None]):
+            return x.tobytes(), y.tobytes()
+    return nu.tobytes()
+
+
 class _ExactTransport:
     """Mixin: kernel samples, exact expansion (cached), band guards and
     validation of the already prepared reference convention."""
@@ -1081,6 +1023,28 @@ class _ExactTransport:
         transfer on a non-affine geometry)."""
         raise NotImplementedError
 
+    def _expansion_key(self, L, shape, frequencies, band, geometry):
+        """Identity of the response on this mode set and these receiving rows."""
+        return (float(L), shape, frequencies, band, id(getattr(geometry, "mapping", None)),
+                id(self.mapping), id(getattr(geometry, "_geometric_solid_angle", None)),
+                self.rank, float(self.tol), int(self.grid), int(self.thin_at),
+                self.nufft_device, geometry.receiver_mask.tobytes())
+
+    def _has_cached_expansion(self, modes, geometry, *, frequencies=None, band=None) -> bool:
+        """Whether this transfer already caches an exact expansion for ``(modes, geometry)``
+        without an instance-level ``expansion`` override or mismatched mapping."""
+        if ("expansion" in vars(self)
+                or not self.uses_exact(geometry)
+                or (self.mapping is not None and self.mapping is not geometry.mapping)):
+            return False
+        if frequencies is None:
+            axis = (np.arange(-modes.kmax, modes.kmax + 1) / modes.L).tobytes()
+            frequencies = (axis, axis)
+        if band is None:
+            band = modes.band.tobytes()
+        key = self._expansion_key(modes.L, (modes.side ** 2, 2), frequencies, band, geometry)
+        return key in self._cache.get(geometry, {})
+
     def expansion(self, L, nu_flat, geometry, band=None):
         r"""Exact node evaluation + SVD compression of the profile factor
         on ``geometry`` (cached per geometry object).  Returns ``(basis,
@@ -1144,11 +1108,8 @@ class _ExactTransport:
             self.record_ = rec
             return basis, field, rec
         bnd = None if band is None else np.asarray(band, bool).ravel()
-        key = (float(L), nu.shape, nu.tobytes(), None if bnd is None else bnd.tobytes(),
-               id(getattr(geometry, "mapping", None)), id(self.mapping),
-               id(getattr(geometry, "_geometric_solid_angle", None)),
-               self.rank, float(self.tol), int(self.grid), int(self.thin_at),
-               self.nufft_device, active.tobytes())
+        key = self._expansion_key(L, nu.shape, _frequency_key(nu),
+                                  None if bnd is None else bnd.tobytes(), geometry)
         try:
             per = self._cache.setdefault(geometry, {})
         except TypeError:               # geometry not weak-referenceable
@@ -1179,6 +1140,7 @@ class _ExactTransport:
                 device=self.nufft_device)
             rec = dict(rec, receiving_rows=int(np.count_nonzero(active)),
                        reporting_rows=int(geometry.nsamp), build_envelope=envelope)
+            basis.setflags(write=False)
             per[key] = (basis, field, rec)
         self.rank_ = rec["rank"]
         self.truncation_ = rec["truncation"]
@@ -1409,62 +1371,46 @@ class EPSFTransfer(ConstantTransfer):
 
 
 class VaryingTransfer(_ExactTransport):
-    r"""Position-dependent transfer of one exposure via a separable
-    low-rank expansion (paper Eq. "static-transfer-compression", Sec. 5.1).
+    r"""Spatially varying pixel-response transfer via low-rank SVD (Sec. 5.1).
 
-    func    : callable ``func(x, nu_xy) -> (Nmode,)``: transfer at tile
-              position x (shape (2,)) and detector frequencies nu_xy
-              ((Nmode, 2), cycles per native pixel) -- the affine callable
-              interface, used ONLY on affine geometries, where the solvers
-              pass ``nu_xy = nu_plane @ J`` and it is exact; a func that
-              ignores x reproduces the constant case.
-    epsf, epsf_radius, epsf_step :
-              optional real-space ePSF ``epsf(u_src, delta) -> (K,)``
-              (density per detector px^2 of a source at detector position
-              u_src (K, 2), at offsets delta = pixel - source (K, 2)); when
-              given the operator always uses the exact transport (source-
-              position evaluation), on any geometry.
-    rank    : fixed expansion order R (the paper's r_{W,a}), or None
-              (default) to choose R from ``tol`` on the singular-value
-              spectrum ("chosen to meet a specified approximation
-              tolerance", Sec. 5.1).  The rank is capped at
-              ``MAX_PSF_TRANSPORT_RANK`` = 8: an explicit rank above it
-              raises, and with ``rank=None`` the cap can leave the
-              tolerance unmet (warned by `_check_representation`).
-    tol     : RELATIVE SINGULAR-VALUE CUTOFF: keep spatial-variation
-              patterns with s_r / s_0 > tol (default 1e-4; R = 5-6 for
-              the real STPSF Roman field).  The truncation error in W
-              is of order tol x the transfer scale (an L2 criterion;
-              the achieved first-discarded ratio is reported as
-              ``truncation_``, and the representation error at cell
-              centres as ``interpolation_error_``, after ``expand``).
-    grid    : side NB of the build grid of sampled positions (default 12;
-              the paper's "modest grid of tile positions"; 17 x 17 in its
-              Roman and JWST demonstrations, Sec. 7.2 (sec:roman-example)
-              and Sec. 8.2 (sec:jwst-position)).
-    thin_at : above this many retained modes the build is two-stage (an
-              interpolative decomposition): SVD on a thinned mode subset,
-              then the full-resolution basis from R exact evaluations
-              at volume-pivoted positions (a square interpolative solve:
-              the pivots of the rank-R block stop at R, although up to
-              R + 2 are requested) -- the mode-subset trick of the
-              Sec. 5.1 footnote.  Below ``thin_at`` one full SVD is used.
-              The thinned subset is taken closed under nu -> -nu (the
-              every-``thin``-th modes and their mirrors; the in-band mode
-              list is point symmetric), so the compressed profile of a real
-              kernel keeps W(-nu) = conj W(nu) to rounding (a plain stride
-              breaks Hermitian symmetry when it does not divide n_band - 1).
-    psf_gauge : optional for a function or an analytic kernel (nothing to
-              place; gauge record "analytic"); required by the array-based
-              `GriddedEPSFTransfer`.
+    Compresses the centered transfer function ``W_i(nu)`` into a separable
+    expansion (Eq. "static-transfer-compression"). Construction inputs define
+    a fixed model: rebuild the transfer, geometry, and response operators if
+    the underlying callable or calibration changes.
 
-    A function-only transfer gets the out-of-band check from the
-    function itself (`band_checks`, evaluated at the corners and the
-    centre of the last build grid).
-
-    Construction inputs define a fixed model: callable/mapping state must
-    remain unchanged. Rebuild the transfer,
-    geometry and response operators after model or calibration changes.
+    Parameters
+    ----------
+    func : callable or None, optional
+        Affine-only callable ``func(x, nu_xy) -> (Nmode,)`` evaluated at tile
+        position ``x`` and detector frequencies ``nu_xy = nu_plane @ J``
+        (cycles per native pixel). Function-only transfers still run
+        `band_checks` at the build-grid corners and center.
+    rank : int or None, default None
+        Fixed expansion rank ``r_{W,a}``, or ``None`` to choose from ``tol``.
+        Capped at ``MAX_PSF_TRANSPORT_RANK = 8`` (higher explicit values raise;
+        with ``rank=None``, hitting the cap warns if tolerance is unmet).
+    tol : float, default 1e-4
+        Relative singular-value cutoff retaining spatial modes with
+        ``s_r / s_0 > tol`` (sets ``truncation_`` and checked against cell-center
+        ``interpolation_error_`` after ``expand``).
+    grid : int, default 12
+        Side of the build grid of sampled positions (paper demonstrations in
+        Sec. 7.2 (sec:roman-example) and Sec. 8.2 (sec:jwst-position) use 17).
+    thin_at : int, default 8000
+        Mode-count threshold above which a two-stage interpolative build runs:
+        SVD on a point-symmetric thinned mode subset (closed under
+        ``nu -> -nu`` to preserve Hermitian symmetry), followed by full-mode
+        evaluations at ``R`` volume-pivoted positions.
+    epsf : callable or None, optional
+        Real-space ePSF ``epsf(u_src, delta) -> (K,)`` (density per detector
+        pixel squared); when supplied, always uses exact full-map transport.
+    epsf_radius : float or None, optional
+        Positive sampling radius required when ``epsf`` is supplied.
+    epsf_step : float, default 0.125
+        Sampling step in detector pixels for ``epsf``.
+    psf_gauge : str or None, optional
+        Optional for callable/analytic kernels (recorded as ``'analytic'``);
+        required for array-based `GriddedEPSFTransfer`.
 
     Paper
     -----
@@ -1759,6 +1705,46 @@ def consistent_transfer(transfer, geometry):
 
 
 # ------------------------------------------------------------ band guards
+def _fiducial_power(model, sampling, inverse, cutoff, threshold):
+    """The band extent and out-of-band power of each nonzero fiducial.
+
+    The stamps of a grid share one detector frequency mesh. Only their
+    FFTs and reductions are independent. Keep the order of the fiducials
+    when taking maxima, including ties.
+    """
+    def masks(shape):
+        ny, nx = shape
+        x = np.fft.fftfreq(nx)[None, :] * sampling[0]
+        y = np.fft.fftfreq(ny)[:, None] * sampling[1]
+        x, y = np.broadcast_arrays(x, y)
+        nu = np.einsum("ab,bij->aij", inverse, np.stack([x, y]))
+        return np.hypot(x, y), np.hypot(nu[0], nu[1]) > float(cutoff)
+
+    def measure(entry):
+        index, stamp = entry
+        samples = np.asarray(stamp, float)
+        total = abs(float(samples.sum()))
+        if total == 0:
+            return None
+        radius, outside = common if common is not None else masks(samples.shape)
+        amp = np.abs(np.fft.fft2(samples)) / total
+        keep = amp > threshold
+        extent = float(radius[keep].max()) if np.any(keep) else 0.0
+        power = amp ** 2
+        return index, extent, float(power[outside].sum() / power.sum())
+
+    entries = model.fiducial_stamps()
+    common = None
+    if type(model) is _StampModel and len(entries) > 1:
+        from .operators import _cpu_map
+
+        common = masks(model.shape)
+        results = _cpu_map(measure, entries)
+    else:
+        results = map(measure, entries)
+    return [row for row in results if row is not None]
+
+
 def band_checks(model, cutoff, jacobian, *, band_tol=BAND_LIMIT_TOL,
                 oob_tol=OUT_OF_BAND_TOL, label="transfer"):
     r"""Guards the paper's band limit rests on, from the kernel's own
@@ -1801,23 +1787,7 @@ def band_checks(model, cutoff, jacobian, *, band_tol=BAND_LIMIT_TOL,
                out_of_band_tol=oob_tol)
     smax = float(np.linalg.svd(J, compute_uv=False)[0])
     Jit = np.linalg.inv(J).T
-    per = []                                  # (index, nu_opt, out-of-band power)
-    for idx, stamp in model.fiducial_stamps():
-        S = np.asarray(stamp, float)
-        F0 = abs(float(S.sum()))
-        if F0 == 0:
-            continue
-        ny, nx = S.shape
-        mux = np.fft.fftfreq(nx)[None, :] * os_xy[0]
-        muy = np.fft.fftfreq(ny)[:, None] * os_xy[1]
-        MUX, MUY = np.broadcast_arrays(mux, muy)
-        amp = np.abs(np.fft.fft2(S)) / F0
-        r = np.hypot(MUX, MUY)
-        nu_opt = float(r[amp > band_tol].max()) if np.any(amp > band_tol) else 0.0
-        NU = np.einsum("ab,bij->aij", Jit, np.stack([MUX, MUY]))
-        out = np.hypot(NU[0], NU[1]) > float(cutoff)
-        p2 = amp ** 2
-        per.append((idx, nu_opt, float(p2[out].sum() / p2.sum())))
+    per = _fiducial_power(model, os_xy, Jit, cutoff, band_tol)
     if not per:
         rec.update(nu_opt=None, out_of_band_power=None, margin=None)
         return rec
@@ -1977,11 +1947,11 @@ def _mode_grid(nu_all, L):
     if side * side != n or side % 2 == 0:
         return None
     kmax = (side - 1) // 2
-    k = np.arange(-kmax, kmax + 1)
-    KX, KY = np.meshgrid(k, k)
-    ref = np.stack([KX.ravel() / L, KY.ravel() / L], axis=1)
-    if np.array_equal(ref, nu_all) or np.allclose(ref, nu_all, rtol=0,
-                                                  atol=1e-13):
+    axis = np.arange(-kmax, kmax + 1) / L
+    grid = nu_all.reshape(side, side, 2)
+    if ((np.all(axis == grid[..., 0]) and np.all(axis[:, None] == grid[..., 1]))
+            or (np.allclose(axis, grid[..., 0], rtol=0, atol=1e-13)
+                and np.allclose(axis[:, None], grid[..., 1], rtol=0, atol=1e-13))):
         return kmax
     return None
 
@@ -2053,8 +2023,22 @@ def _lattice_area(x_plane, qx, qy, h):
     jac_area = np.full(x_plane.shape[:2], np.nan)
     if x_plane.shape[0] < 5 or x_plane.shape[1] < 5:
         return jac_area
-    c = (slice(2, -2), slice(2, -2))
+    # Bound the four derivative arrays, keeping a two-row stencil on either side.
+    rows = max(1, (1 << 16) // len(qx))
+    for start in range(2, len(qy) - 2, rows):
+        stop = min(start + rows, len(qy) - 2)
+        jac_area[start:stop, 2:-2] = _area_block(x_plane[start-2:stop+2], hx, hy)
+    okx = np.zeros(qx.size, bool)
+    okx[2:-2] = (qx[4:] - qx[:-4]) == 4
+    oky = np.zeros(qy.size, bool)
+    oky[2:-2] = (qy[4:] - qy[:-4]) == 4
+    jac_area[:, ~okx] = np.nan
+    jac_area[~oky, :] = np.nan
+    return jac_area
 
+
+def _area_block(x_plane, hx, hy):
+    """Fourth-order determinant on the interior of a lattice block."""
     def d4x(k):
         return (8.0 * (x_plane[2:-2, 3:-1, k] - x_plane[2:-2, 1:-3, k])
                 - (x_plane[2:-2, 4:, k] - x_plane[2:-2, :-4, k])) / (12.0 * hx)
@@ -2063,14 +2047,7 @@ def _lattice_area(x_plane, qx, qy, h):
         return (8.0 * (x_plane[3:-1, 2:-2, k] - x_plane[1:-3, 2:-2, k])
                 - (x_plane[4:, 2:-2, k] - x_plane[:-4, 2:-2, k])) / (12.0 * hy)
 
-    jac_area[c] = np.abs(d4x(0) * d4y(1) - d4y(0) * d4x(1))
-    okx = np.zeros(qx.size, bool)
-    okx[2:-2] = (qx[4:] - qx[:-4]) == 4
-    oky = np.zeros(qy.size, bool)
-    oky[2:-2] = (qy[4:] - qy[:-4]) == 4
-    jac_area[:, ~okx] = np.nan
-    jac_area[~oky, :] = np.nan
-    return jac_area
+    return np.abs(d4x(0) * d4y(1) - d4y(0) * d4x(1))
 
 
 class _BuildThreads:
@@ -2139,6 +2116,14 @@ class _BuildThreads:
 _LATTICE_BLOCK_POINTS = 1 << 17
 
 
+def _cartesian_points(x, y):
+    """A row-major lattice of detector positions without the two intermediate grids."""
+    points = np.empty((len(y), len(x), 2))
+    points[..., 0] = x
+    points[..., 1] = y[:, None]
+    return points.reshape(-1, 2)
+
+
 def _lattice_forward(mapping, Ux, Uy, threads):
     r"""Gamma on the Cartesian lattice Ux x Uy of detector positions:
     ``x_plane`` (Uy.size, Ux.size, 2), the map evaluated in chunks of at most
@@ -2168,9 +2153,11 @@ def _lattice_forward(mapping, Ux, Uy, threads):
         gamma, first, last = block
         for s in range(first, last, rows):
             e = min(s + rows, last)
-            PX, PY = np.meshgrid(Ux, Uy[s:e])
-            pts = np.stack([PX.ravel(), PY.ravel()], axis=1)
-            x_plane[s:e] = gamma.forward(pts).reshape(PX.shape + (2,))
+            if type(gamma) is ReferenceChiefRayMapping:
+                mapped = gamma._forward_lattice(Ux, Uy[s:e])
+            else:
+                mapped = gamma.forward(_cartesian_points(Ux, Uy[s:e]))
+            x_plane[s:e] = mapped.reshape(e - s, len(Ux), 2)
 
     n_blocks = min(threads.count, Uy.size, x_plane[..., 0].size // _LATTICE_BLOCK_POINTS)
     # a mapping written outside `undula.geometry` need not know about replicas
@@ -2183,6 +2170,34 @@ def _lattice_forward(mapping, Ux, Uy, threads):
     threads.map(fill, [(gamma, int(a), int(b))
                        for gamma, a, b in zip(replicas, edges[:-1], edges[1:]) if b > a])
     return x_plane
+
+
+class _SourceAxis:
+    """Tent weights for the requested spans of a bounded optical field.
+
+    The geometry lattice extends beyond the stamp by a derivative stencil.
+    Only the stamp itself may be projected onto the calibrated field.
+    """
+
+    def __init__(self, model, members, axis, positions):
+        self.boundary = model.boundary
+        self.axis = axis
+        self.positions = positions
+        self.grid = (model.grid_x, model.grid_y)[axis]
+        self.indices = sorted({pair[1 - axis] for pair in members})
+        self._windows = {}
+        self._lock = threading.Lock()
+
+    def window(self, span):
+        """Look up one span in stamp order, shared by all nodes with this span."""
+        key = span.start, span.stop
+        with self._lock:
+            if key not in self._windows:
+                points = self.positions[span][::-1]
+                values, excess = self.boundary.project_axis(points, self.axis, self.grid)
+                weights = {i: _tent_run(self.grid, values, i) for i in self.indices}
+                self._windows[key] = weights, excess, float(excess.max())
+            return self._windows[key]
 
 
 class _NodeEvaluator:
@@ -2207,6 +2222,7 @@ class _NodeEvaluator:
         hx, hy = h
         self.L, self.kmax, self.nu_list = float(L), kmax, nu_list
         self.eps = eps
+        self._plans = threading.local()
         self.m = np.asarray(m_nodes, np.int64)
         self.u = self.m * h
         exact_J = bool(getattr(mapping, "jacobian_is_exact", False)
@@ -2262,18 +2278,21 @@ class _NodeEvaluator:
             if exact_J:
                 jac_area = np.empty((qy.size, qx.size))
                 for s in range(0, qy.size, rows):
-                    PX, PY = np.meshgrid(Ux, Uy[s:s + rows])
-                    pts = np.stack([PX.ravel(), PY.ravel()], axis=1)
-                    jac_area[s:s + rows] = mapping.area(pts).reshape(PX.shape)
+                    pts = _cartesian_points(Ux, Uy[s:s + rows])
+                    jac_area[s:s + rows] = mapping.area(pts).reshape(-1, len(Ux))
             else:
                 # fourth-order central differences on the lattice (step
                 # h): the stencil of mapping.jacobian(u, step=h); valid
                 # wherever the neighbours are consecutive lattice points,
                 # which holds at every sample by construction of _needed
                 jac_area = _lattice_area(x_plane, qx, qy, h)
-            self.groups.append(dict(origin=origin, members=members, fl=fl,
-                                    qx=qx, qy=qy, x_plane=x_plane, jac_area=jac_area,
-                                    qsx=qsx, qsy=qsy, deltas=model.deltas(origin)))
+            group = dict(origin=origin, members=members, fl=fl, qx=qx, qy=qy,
+                         x_plane=x_plane, jac_area=jac_area, qsx=qsx, qsy=qsy,
+                         deltas=model.deltas(origin))
+            if self.nu_list is None and type(model) is _StampModel and model.boundary is not None:
+                group["axes"] = (_SourceAxis(model, members, 0, Ux),
+                                 _SourceAxis(model, members, 1, Uy))
+            self.groups.append(group)
         if not self.groups:
             raise ValueError("no ePSF fiducial reaches the exposure's footprint")
         # one lock per lattice for the source-coordinate cache (kept beside the
@@ -2340,7 +2359,16 @@ class _NodeEvaluator:
             cols = slice(hx_ - bx, hx_ - ax + 1)            # stamp columns p
             rows = slice(hy_ - by, hy_ - ay + 1)
             dx, dy = g["deltas"]
-            if (self.model.is_grid and self.model.boundary is not None):
+            if "axes" in g:
+                x, y = g["axes"]
+                wx, ex, xmax = x.window(sl[1])
+                wy, ey, ymax = y.window(sl[0])
+                vals = self.model._weighted_stamp(g["members"], wx, wy,
+                                                  (ey.size, ex.size), rows, cols)
+                if xmax or ymax:
+                    affected = (ex > 0) | (ey[:, None] > 0)
+                    self.model._record_excess(vals, max(xmax, ymax), affected)
+            elif self.model.is_grid and self.model.boundary is not None:
                 source, excess = self._source_coordinates(g, sl)
                 vals = self.model.source_values(g["members"], source, excess, rows, cols)
             else:
@@ -2348,10 +2376,14 @@ class _NodeEvaluator:
                                          rows=rows, cols=cols)
             w = vals * jac_area / self.omega_geo[i]
             keep = w != 0
+            if len(self.groups) == 1 and keep.all():
+                return (x_plane - self.x_node[i]).reshape(-1, 2), w.ravel()
             P.append((x_plane - self.x_node[i])[keep])
             Wt.append(w[keep])
         if not P:
             return np.zeros((0, 2)), np.zeros(0)
+        if len(P) == 1:
+            return P[0], Wt[0]
         return np.concatenate(P), np.concatenate(Wt)
 
     def values(self, i, band_idx, sub=None):
@@ -2361,10 +2393,14 @@ class _NodeEvaluator:
             raise RuntimeError("non-finite transport weight (area factor "
                                "evaluated off the lattice)")
         if self.nu_list is None:
-            from .nufft import type1_sum
+            from .nufft import _selected_host_modes, _type1_gpu_ready, type1_sum
 
-            info = {}
             indices = band_idx if sub is None else band_idx[sub]
+            if self.device == "cpu" or (self.device == "auto" and not _type1_gpu_ready()):
+                self.accuracy, self.nufft_backend = self.eps, "finufft"
+                return _selected_host_modes(self._plans, self.L, self.kmax, pts, w,
+                                            self.eps, indices)
+            info = {}
             F, acc = type1_sum(self.L, self.kmax, pts, w, isign=+1,
                                eps=self.eps, device=self.device, info=info,
                                mode_indices=indices)
@@ -2492,16 +2528,26 @@ def build_thread_count():
 
     count = BUILD_THREADS_DEFAULT
     requested = os.environ.get("UNDULA_CPU_THREADS")
-    teams = [requested] if requested else os.environ.get("OMP_NUM_THREADS", "").split(",")
-    # Only OpenMP takes a list.  Check every entry before using the outer
-    # one.  int alone accepts strings such as "2_44".
-    if all(t.isascii() and t.strip().isdecimal() for t in teams):
-        try:
-            sizes = [int(t) for t in teams]
-            if requested or min(sizes) > 0:  # UNDULA_CPU_THREADS=0 still means one
-                count = sizes[0]
-        except ValueError:  # more digits than int accepts
-            pass
+    if requested:
+        # int() alone accepts underscores such as "2_44" and non-ASCII digits.
+        if requested.isascii() and requested.strip().isdecimal():
+            try:
+                count = int(requested)  # UNDULA_CPU_THREADS=0 still clamps to 1 below
+            except ValueError:  # more digits than int() accepts
+                pass
+    else:
+        omp = os.environ.get("OMP_NUM_THREADS", "")
+        if omp:
+            # OpenMP accepts a comma-separated list of nested team sizes; validate
+            # every entry before adopting the outer team size.
+            parts = omp.split(",")
+            if all(p.isascii() and p.strip().isdecimal() for p in parts):
+                try:
+                    sizes = [int(p) for p in parts]
+                    if min(sizes) > 0:
+                        count = sizes[0]
+                except ValueError:  # more digits than int() accepts
+                    pass
     if count <= 1 or (not _blas_confined() and _numpy_uses_openblas()):
         return 1
     try:
@@ -2561,6 +2607,27 @@ def _exact_expansion(model, mapping, U, L, nu_all, band, *,
             device=device)
 
 
+def _sample_rows(threads, ev, band_idx, sub, start, count):
+    """Each node fills one disjoint row of the sample matrix in node order."""
+    samples = np.empty((count, len(sub)), complex)
+
+    def fill(i):
+        samples[i] = ev.values(start + i, band_idx, sub=sub)
+
+    threads.map(fill, range(count))
+    return samples
+
+
+def _thin_svd(samples, thin):
+    """The same thin SVD on either mesh. Only the full mesh uses its right factor."""
+    with _EXACT_BLAS_LOCK:
+        left, singular, right = np.linalg.svd(samples, full_matrices=False)
+    if thin > 1:
+        del right
+        return left, singular, None
+    return left, singular, right
+
+
 def _build_expansion(threads, model, mapping, U, L, nu_all, band, *,
                      rank, tol, grid, thin_at, geometric_solid_angle, device):
     """The build of `_exact_expansion` on the given threads (`_BuildThreads`)."""
@@ -2584,12 +2651,23 @@ def _build_expansion(threads, model, mapping, U, L, nu_all, band, *,
     thin = max(1, int(np.ceil(n_mode / thin_at)))
     sub = np.arange(0, n_mode, thin)
     sub = np.union1d(sub, n_mode - 1 - sub)
-    WB = np.empty((n_nodes, sub.size), complex)
-    for i, row in enumerate(threads.map(lambda node: ev.values(node, band_idx, sub=sub),
-                                        range(n_nodes))):
-        WB[i] = row
-    with _EXACT_BLAS_LOCK:
-        U_, S, Vh = np.linalg.svd(WB, full_matrices=False)
+    held = np.empty(0, int)
+    if thin > 1 and len(mids):
+        held = np.setdiff1d(np.arange(thin // 2, n_mode, thin), sub)
+    both = np.union1d(sub, held)
+    WB = _sample_rows(threads, ev, band_idx, sub, 0, n_nodes)
+    W_both = None
+    if threads._pool is not None and len(mids):
+        # The SVD uses one of the build's own threads. The other threads
+        # can already measure the independent midpoint rows.
+        factor = threads._pool.submit(_thin_svd, WB, thin)
+        del WB
+        W_both = _sample_rows(threads, ev, band_idx, both, n_nodes, len(mids))
+        U_, S, Vh = factor.result()
+        del factor
+    else:
+        U_, S, Vh = _thin_svd(WB, thin)
+        del WB
     s0 = float(S[0]) if S.size else 0.0
     if rank is None:
         R = max(1, int(np.sum(S > tol * s0))) if s0 > 0 else 1
@@ -2618,11 +2696,8 @@ def _build_expansion(threads, model, mapping, U, L, nu_all, band, *,
         # basis is an interpolative extension from the pivot nodes, whose error
         # the estimate on ``sub`` alone cannot see.  Both subsets are read from
         # the same node transforms; the record of ``sub`` is unchanged.
-        held = (np.setdiff1d(np.arange(thin // 2, n_mode, thin), sub)
-                if thin > 1 else np.empty(0, int))
-        both = np.union1d(sub, held)
-        W_both = np.stack(threads.map(
-            lambda j: ev.values(n_nodes + j, band_idx, sub=both), range(mids.shape[0])))
+        if W_both is None:
+            W_both = _sample_rows(threads, ev, band_idx, both, n_nodes, len(mids))
         W_mid = W_both[:, np.searchsorted(both, sub)]
         with _EXACT_BLAS_LOCK:
             z_mid = np.asarray(field(mids * h))

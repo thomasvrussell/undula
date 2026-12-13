@@ -1,207 +1,91 @@
-"""Covariance-aware photometry (paper Sections 3.4 and 4.3, App. B
-app:optimal-photometry), the covariance actions of Sec. 5.4, and the
-computable photometric weight of Sec. 5.6.
+"""Covariance-aware photometry (Secs. 3.4, 4.3, App. B app:optimal-photometry),
+matrix-free covariance actions (Sec. 5.4), and computable weights (Sec. 5.6).
 
-The native difference D|_I keeps the science epoch's sharp PSF, but its
-noise is the science noise PLUS the propagated static-scene fit noise.
-Photometry therefore weights with the pseudoinverse of the difference
-covariance.  The paper's estimator (Eqs. "flux-estimator" and
-"flux-weight"; joint construction Eqs. "joint-flux-estimator" and
-"joint-flux-weight") is built on the ADOPTED TEMPLATE TRIPLET T_{lc},
-c = 1, 2, 3 = [t-check, d_1 K-ring, d_2 K-ring] at x-check (Eq. "joint-tangent-columns"),
-transformed to script-T_{pc} = V T_{lc} (Eq.
-"transformed-transient-template"):
+Estimator and Calibration
+-------------------------
+Native differences ``D|_I`` retain the science exposure's PSF while carrying
+both science noise and propagated static-scene fit noise. Every weight in this
+module uses the adopted template triplet ``T_{lc}`` (adopted flux template plus
+two positional derivatives, Eq. "joint-tangent-columns"; single-template
+``K = 1`` weights are not supported), transformed to
+``script-T_{pc} = V T_{lc}`` (Eq. "transformed-transient-template"):
 
     omega = Z (script-G^{-1})^{c1},   Z = Delta^+ script-T,
     script-G_{cc'} = script-T_c^H Z_{c'},
-    F-hat = Re[omega^H D],            Var(F-hat) = (script-G^{-1})^{11}
-                                                 =: 1 / I,
+    F-hat = Re[omega^H D],            Var(F-hat) = (script-G^{-1})^{11} = 1 / I
 
-with script-G the 3 x 3 TEMPLATE CALIBRATION MATRIX and I the scalar
-flux information (the paper's calligraphic I_b, Eq. "flux-variance";
-App. B: Eq. "om-optimal-variance").  Inverting the full 3 x 3 matrix
-profiles the two dipole amplitudes: I is the Schur complement
-script-G_11 - script-G_{1r} (script-G_N^{-1})^{rs} script-G_{s1} over
-the nuisance columns r, s = 2, 3.  The weight satisfies the weight
-calibration condition omega^H script-T_c = delta_{1c} (Eq.
-"flux-weight-calibration"): calibrated to the adopted template and
-blind to the two positional dipoles.  The
-conditional mean carries the flux-estimate bias script-B_b(f) =
-Re[omega^H mu(f)] of Eq. "flux-bias" (joint: Eq. "joint-flux-bias"),
-which vanishes when the difference is unbiased; ``undula.diagnostics``
-evaluates a fitted-scene diagnostic of Eq. "computable-flux-bias" (with
-f-hat in place of f, beyond the paper; does not measure the true bias).
-Without a transformation (V = I)
-script-T = T.  Every weight of this module is built on the adopted
-template triplet, the only template set of the package: Eq. "flux-weight"
-for the reference-only construction and Eq. "joint-flux-weight" for a
-joint member, with or without a prescribed transformation V.  The K = 1
-single-template weights are not supported.  Active photometry always
-uses the adopted flux and two positional-derivative columns; there is no
-nuisance selector or compatibility alias.
+Inverting the computed (unsymmetrized) 3x3 calibration matrix ``script-G``
+profiles out the two dipole columns so ``omega^H script-T_c = delta_{1c}``
+(Eq. "flux-weight-calibration") holds to rounding at any solve tolerance
+(Eqs. "flux-estimator", "flux-weight", "joint-flux-estimator",
+"joint-flux-weight", "flux-variance", "om-optimal-variance"). Residual static
+mean enters as ``script-B_b(f) = Re[omega^H mu(f)]`` (Eqs. "flux-bias",
+"joint-flux-bias"; a fitted-scene diagnostic of Eq. "computable-flux-bias"
+lives in ``undula.diagnostics``).
 
-S/N retention (Eq. "snr-retention"): zeta = (I / I_inf)^{1/2} against
-the paper's infinity-superscript baseline, direct photometry on the
-science image with no reference subtraction (Eqs. "ideal-reference-
-difference", "ideal-reference-weight", "ideal-reference-snr": the same
-prescription, its calibration matrix script-G^inf built on Theta^+,
-Theta = V Xi V^H of Eq. "science-side-transformation", with the same
-calibration templates as the numerator).
+S/N retention ``zeta = (I / I_inf)^{1/2}`` (Eq. "snr-retention") compares
+against the science-only baseline ``I_inf`` built on ``Theta = V Xi V^H``
+(Eqs. "ideal-reference-difference", "ideal-reference-weight",
+"ideal-reference-snr", "science-side-transformation") with the same triplet.
 
-Physical flux errors.  Every quantity this module calls
-``flux_err``, ``snr``, ``information`` or ``zeta`` is the PHYSICAL
-statistic of the weight actually used: its variance omega^H Delta omega
-(first equality of Eqs. "flux-variance" / "joint-flux-variance") from
-one action of `PhysicalDifferenceCovariance`, and the baseline at the
-physical Xi.  The certification weight of `measure_flux` (Eqs.
-"flux-weight" / "joint-flux-weight") is solved with that physical
-Delta.  The physical variance maps are read from the images
-(``physical_noise`` of each `ReferenceExposure` / `ScienceExposure`);
-on the physical route an image without one falls back to its
-scene-independent ``noise`` with one logged warning.  Retention is
-withheld whenever a required physical map is missing, with the reason in
-zeta_info; fallback variance remains explicitly component-labelled.  The
-weight formed with the scene-independent covariance script-C
-(Eq. "practical-background-covariance") is App. B's weight of
-Eq. "om-optimal-weight" at that covariance,
-measure_flux(covariance="scene-independent"): its statistics at script-C
-carry names that say so (``flux_err_scene_independent``, ...), and its
-``flux_err`` / ``snr`` / ``information`` / ``zeta`` are the PHYSICAL
-statistics of that weight (one more physical covariance action) when
-every image carries its physical map, and NaN, with a logged message
-naming the images without one, otherwise; the information
-`transformed_weight` returns for that weight follows the same rule.
-With a prescribed transformation V the flux is omega . (V D) and its
-variance the P5 / P6 chain of Table 1: no weight is pulled back onto the
-native difference.
+Physical vs. Scene-Independent Covariances
+------------------------------------------
+Quoted ``flux_err``, ``snr``, ``information``, and ``zeta`` always report the
+physical variance ``omega^H Delta omega`` of the weight actually used (first
+equality of Eqs. "flux-variance" / "joint-flux-variance", via one
+`PhysicalDifferenceCovariance` action; chains P5/P6 of Table 1 under a
+transform ``V``). Physical maps are read from each exposure's
+``physical_noise``; missing maps fall back to ``noise`` on the ``'physical'``
+route (logging one warning and withholding ``zeta`` with reason in
+``zeta_info``) and yield ``NaN`` physical statistics on the
+``'scene-independent'`` route (whose ``script-C`` statistics live under
+``*_scene_independent``; App. B Eq. "om-optimal-weight").
 
-The covariance values are the paper's two explicit names, "physical" and
-"scene-independent".  Only `measure_flux` is the public
-covariance-optimal result entry point.
+Matrix-Free Covariance Actions (Sec. 5.4)
+-----------------------------------------
+Both reference-only and joint constructions act matrix-free via
+``Q_{oslash,lam,k}`` (Eq. "solution-map-action", Table 1 S5/S6), starting from
+``q = Q B^H v`` (Eq. "covariance-first-pass"):
 
-Every calibrated weight here inverts its template calibration matrix
-script-G_{cc'} = script-T_c^H Z_{c'} as computed, as Eqs. "flux-weight"
-/ "om-optimal-weight" print it (not symmetrized): with the computed
-columns Z the weight then meets its calibration condition to rounding at
-any solve tolerance.
+- Reference-only (`SceneIndependentDifferenceCovariance` W1,
+  `PhysicalDifferenceCovariance` P3; Eq. "practical-background-covariance",
+  Eq. "matrix-free-background-action"): ``B Q H[Sigma] q + Xi v`` (with
+  ``Sigma~``, ``Xi~`` for ``script-C``).
+- Joint member (W2, P4; Eqs. "joint-background-covariance",
+  "joint-matrix-free-covariance-action", "joint-cross-vector-c",
+  "joint-cross-vector-b", "joint-deflated-precision"):
+  ``B Q_J (H_J[Sigma, Xi] q - B^H c[Xi]) - b_J[Xi] + Xi v`` with
+  ``c[Xi] = M Xi v`` and ``b_J[Xi] = Xi M B q``.
 
-Difference covariances evaluated here, for both constructions (the
-construction label oslash of Section 5 is omitted for the
-reference-only construction and is J for the joint one): all
-matrix-free, through the action of the regularized solution map
-Q_{oslash,lam,k} of the fit (Eq. "solution-map-action"; Table 1 S5 /
-S6), starting from the coefficient vector fraktur q_oslash =
-Q_{oslash,lam,k} B^H v of Eq. "covariance-first-pass":
+Each covariance solve uses preconditioned CG (native scene-independent
+reference-only solves warm-start via Woodbury; native physical and joint
+solves warm-start via inverse diagonal variance; transformed solves start from
+zero; each outer step costs ``2k + 2`` ridged mode solves). Every nested solve
+is recorded and aggregated in ``PhotometryResult.converged``.
 
-* reference-only construction, the scene-independent script-C of Eq.
-  "practical-background-covariance" (the first line of Eq.
-  "matrix-free-background-action", with Pi = Q H Q at the
-  scene-independent covariance):
+Main Entry Points
+-----------------
+- `support_weight`, `delivered_variance`, `PhysicalDifferenceCovariance` :
+  Production Sec. 5.6 photometry (support-confined finite-step CG weights and
+  exact delivered variance; Eqs. "delivered-physical-covariance",
+  "photometric-columns", "local-weight", "adopted-weight-calibration",
+  "computable-flux-variance").
+- `measure_flux` : Public certification baseline (``weight='optimal'`` or
+  ``'template'``; Secs. 3.4, 4.3).
+- `transformed_weight`, `covariance_solve`, `physical_flux_variance`,
+  `physical_retention` : Output-space triplet weight (App. B), general
+  covariance solve, single-action variance, and retention factor (Eq.
+  "computable-snr").
 
-      script-C v = B Q H fraktur-q + Xi~ v;
-
-* joint construction, science exposure b that took part in the fit
-  (Eq. "joint-cd" at the scene-independent pair, i.e. script-C_J of Eq.
-  "joint-background-covariance"), by the first line of Eq.
-  "joint-matrix-free-covariance-action" as printed:
-
-      script-C_J v = B Q_J (H_J fraktur-q_J - B^H fraktur-c[Xi~])
-                     - fraktur-b_J[Xi~] + Xi~ v,
-
-  with the cross vector fraktur-c[Xi~] = M Xi~ v formed from the trial
-  vector (Eq. "joint-cross-vector-c") and fraktur-b_J[Xi~] =
-  Xi~ M B fraktur-q_J formed from the coefficient vector (Eq.
-  "joint-cross-vector-b"); M is the weighting operator of Eq.
-  "joint-deflated-precision", which removes all K template columns.
-  These are the steps of the physical P4 (`PhysicalDifferenceCovariance`)
-  at the scene-independent covariances, since H_J = H_J[Sigma~, Xi~]
-  (M Xi~ M = M).  An algebraically equivalent collapsed form of
-  script-C_J provides an independent cross-check.
-
-* the PHYSICAL covariance Delta_oslash|_I of Eq. "cd" / "joint-cd" at
-  the images' physical variance maps, by the second lines of Eqs.
-  "matrix-free-background-action" and
-  "joint-matrix-free-covariance-action" (`PhysicalDifferenceCovariance`).
-
-Both classes run the actions of Table 1 in its order:
-W1 = R4, S5, S1, S5, R3; W2 = R4, S6, R4, R3, S2, S6, R3 (the cross
-vectors right after fraktur-q_J); P3 = R4, S5, P1, S5, R3; P4 = R4, S6,
-R4, R3, P2, S6, R3, where S5 / S6 are the solution maps
-(`model.q_apply`) and P1 = H[Sigma] h (R1, R2) and P2 = H_J[Sigma, Xi] h
-(P1, R3, R4) are `PhysicalDifferenceCovariance.normal_apply`, the normal
-matrices at the physical covariances (Table 1 lists P1-P6 under
-'Photometry', the stage that uses them).  Each class reports the
-covariance it actually used (``component``: 'physical',
-'scene-independent' or 'mixed').
-
-The solve script-C w = d runs as preconditioned CG on the valid science
-pixels with the matrix-free action above (each application costs
-2k+2 ridged mode-grid solves), warm-started close to the answer: the
-reference-only branch from the single Woodbury solve of
-Xi~ + B H_lam^{-1} B^H (an internal accelerator only -- the answer is
-the exact covariance solve regardless), the joint branch from
-Xi~^{-1} d.  In the unregularized limit the triplet fit gives
-script-C_J U = T X (U = Xi~^{-1} T, X a 3 x 3 matrix), so the
-covariance-aware triplet weight reduces to the profiled template
-weight U gram^{-1} e_1, the Frisch-Waugh identity of the joint fit.
-
-Cost.  The exact route is nested (every outer CG step costs 2k+2
-ridged mode-grid solves) and slows with the tile's weak-mode
-continuum; that is why Sec. 5.6 stops the conjugate gradients after a
-few iterations on a support (`support_weight`), whose variance is one
-exact covariance action (`delivered_variance`, Eq.
-"computable-flux-variance"): the production photometry.  The converged
-solves of `measure_flux` are the certification
-baseline.  Every solve behind a result, the solution-map solves nested
-in each covariance action included, is recorded and checked
-(``PhotometryResult.converged`` aggregates them).
-
-Products:
-
-* `covariance_solve`  -- w = script-C^+ d (or Delta^+ d) for any
-  science-shaped vector;
-* `physical_flux_variance` -- omega^H Delta omega (or omega^H Delta-bullet
-  omega through a transform) of any frozen weight, one physical action;
-* measure_flux -- flux, error, significance, physical information and actual
-  weight retention at candidate positions. weight="optimal" solves the
-  calibrated triplet covariance system; weight="template" uses the
-  science-noise triplet prescription. The computed weight is in result.weights;
-* physical_retention -- the S/N retention factor of an actual calibrated
-  weight against the full valid-domain science-only baseline (Eq.
-  "snr-retention"; for the weight of Sec. 5.6, the factor stated after Eq.
-  "computable-snr"), with failure reasons;
-* `transformed_weight` -- the frozen triplet weight in the output space
-  of a general prescribed V (app:optimal-photometry), as three arrays;
-* `PhysicalDifferenceCovariance`, `support_weight`, `delivered_variance`
-  -- the paper's computable photometry of Sec. 5.6: the physical
-  covariance action through the adopted whitening (Eq.
-  "delivered-physical-covariance"; actions P5 / P6 of Table 1), the
-  support-confined CG columns and calibrated weight (Eqs.
-  "photometric-columns", "local-weight", "adopted-weight-calibration")
-  and the exact variance of Eq. "computable-flux-variance".  The flux
-  of Eq. "computable-flux" (omega-bullet^H D-bullet) and a fitted-scene
-  diagnostic of Eq. "computable-flux-bias" (evaluated with f-hat in place
-  of f, beyond the paper; does not measure the true bias) are taken in
-  ``undula.workflow``;
-The S/N of Eq. "computable-snr", F_b / Var^{1/2}, needs the true flux and
-is not formed here; its retention factor is `physical_retention`.
-Detection is provided by undula.detection, using the complete frozen
-difference response and each candidate's propagated score variance.
-
-A scene-only member of a joint fit (`undula.joint.WeightedScienceExposure.
-scene_only`: its adopted template has no valid pixel) has
-no transient flux: `measure_flux`, `support_weight`,
-`physical_flux_variance`, `physical_retention` and `transformed_weight`
-raise ValueError for its difference, naming the reason.  Its covariance
-actions, `covariance_solve` and `delivered_variance` (a quadratic form of
-any frozen weight, which detection also uses) stay available.
-
-The cross-epoch flux covariances of Eqs. "crossepoch" / "joint-crossepoch"
-(Secs. 3.4 / 4.3) have no exact matrix-free action here: their estimate
-is the Monte Carlo of Sec. 5.7,
-`undula.mc.NoiseEnsemble.flux_light_curve_covariance`, which contracts
-the calibrated weights this module returns (a closed form on the
-delivered images is in the companion note light_curve_covariance).
+Notes
+-----
+Scene-only joint members (``WeightedScienceExposure.scene_only``) have no
+transient flux, so `measure_flux`, `support_weight`, `physical_flux_variance`,
+`physical_retention`, and `transformed_weight` raise ``ValueError``; covariance
+actions, `covariance_solve`, and `delivered_variance` remain available.
+Cross-epoch flux covariances (Eqs. "crossepoch", "joint-crossepoch") are
+estimated via `undula.mc.NoiseEnsemble.flux_light_curve_covariance` (Sec. 5.7);
+detection lives in ``undula.detection``.
 """
 from __future__ import annotations
 
@@ -214,6 +98,7 @@ import numpy as np
 
 from .difference import DifferenceResult
 from .noise import physical_variance
+from .operators import ResponseOperator, _cpu_map
 from .solve import _validate_cg_controls, check_converged, pcg
 
 logger = logging.getLogger("undula.photometry")
@@ -428,92 +313,73 @@ _WHITENING_STRING = (
 
 @dataclass
 class PhotometryResult:
-    r"""Matched-filter photometry at one or more candidate positions.
+    r"""Matched-filter photometry results at one or more candidate positions.
 
-    All arrays have one entry per requested position.  ``flux_err``,
-    ``snr``, ``information`` and ``zeta`` are the PHYSICAL statistics of
-    the weight actually used; the statistics at the scene-independent
-    covariance exist only under their own ``*_scene_independent`` names.
-    flux        : F-hat = Re[omega^H D], the calibrated flux estimate
-                  (Eq. "flux-estimator"; Eq. "joint-flux-estimator"); with
-                  a transformation V, omega . (V D) (``frame``).
-    flux_err    : 1-sigma error Var^{1/2}, Var = omega^H Delta omega the
-                  physical variance of the first equality of Eq.
-                  "flux-variance" (Eq. "joint-flux-variance"), from one
-                  `PhysicalDifferenceCovariance` action (through V when
-                  transformed); random noise only: the flux-estimate bias
-                  of Eq. "flux-bias" is not evaluated here.  Under
-                  ``covariance="scene-independent"`` it is the physical
-                  variance of the scene-independent weight when every
-                  image carries its physical map, and NaN otherwise
-                  (see ``flux_err_scene_independent``).
-    snr         : the OBSERVED significance Z = flux / flux_err.  The
-                  paper's signal-to-noise ratio (Eq. "transient-snr") is
-                  F_b I^{1/2} with the TRUE flux.
-    information : I = 1 / Var, the physical flux information of the
-                  weight actually used (the paper's calligraphic I_b).
-    zeta        : S/N retention (Eq. "snr-retention"): (I / I_inf)^{1/2}
-                  with I_inf of Eq. "ideal-reference-snr" at the physical
-                  Xi and the same calibration templates as the weight;
-                  for a weight other than the paper's optimal one, the
-                  retention of THAT weight.
-    zeta_info   : baseline variance, covariance/convergence provenance and an
-                  unavailable reason when zeta is NaN. The baseline is on the
-                  full valid transformed domain, without the production disk.
-    information_calibration : 1 / (script-G_b^{-1})^{11}, the second
-                  equality of Eq. "flux-variance" for the covariance-aware
-                  weight at the physical covariance (equal to
-                  ``information`` to the solve tolerance); NaN for the
-                  template weight and the scene-independent weight.  A
-                  diagnostic.
-    flux_err_scene_independent, snr_scene_independent,
-    information_scene_independent, zeta_scene_independent : the same
-                  statistics at the scene-independent covariance script-C
-                  (Eq. "practical-background-covariance") and baseline
-                  Xi~, filled only under ``covariance="scene-independent"``
-                  (NaN otherwise).
-    positions   : the (Npos, 2) plane positions measured.
-    weight      : 'optimal' (covariance-aware, Eq. "flux-weight" with the
-                  physical Delta), 'optimal(scene-independent)' (the same
-                  prescription at script-C), 'template' (the Xi~-metric
-                  template weight), and with a general V
-                  'optimal(transformed)', 'optimal(transformed,
-                  scene-independent)', 'template(transformed)'.
-    covariance  : 'physical' or 'scene-independent': the covariance of
-                  the request (App. B's Delta of Eq. "om-model" for the
-                  optimal weight).
-    component   : the covariance behind the quoted physical statistics:
-                  'physical', 'scene-independent' (every image fell back
-                  to its ``noise``; under ``covariance=
-                  "scene-independent"`` without every map: no physical
-                  statistic exists) or 'mixed'; ``image_components`` has
-                  the per-image record.
-    frame       : 'native' (V = I) or 'transformed' (the output space of
-                  the given V): the coordinates of ``weights``.
-    cg_info     : per position, the list of CGInfo of the OUTER solves
-                  of the weight (the certification columns of the optimal
-                  weight; with a general V the template columns of the
-                  template weight; empty for the native template weight)
-                  and, on the scene-independent route with a general V,
-                  of the output-space baseline of the scene-independent
-                  statistics.  The baseline of the physical statistics
-                  (``zeta``) is solved inside `physical_retention`, on
-                  either route, and its records are not stored here:
-                  their summary is ``zeta_info[i]["baseline_solve_summary"]``,
-                  and they are counted in ``solve_summary``.  Every solve
-                  is checked: an unconverged one raises
-                  `solve.ConvergenceError` unless
-                  ``SceneFitConfig.allow_unconverged``.
-    solve_summary : per position, every solve behind the result:
-                  ``outer_solves`` (``cg_info``, plus the solves of
-                  the ``zeta`` baseline), ``nested_solves``
-                  (the solution-map solves inside every covariance action,
-                  recorded in ``model.solve_records``), ``iterations``,
-                  ``true_residual_max`` and ``converged``.
-    weights     : one flat vector per position in the coordinates of
-                  ``frame``: the CALIBRATED weight omega on every path,
-                  so Re[omega^H D] = flux on the native difference, or
-                  omega . (V D) on the transformed one.
+    All array fields hold one entry per requested position. ``flux_err``,
+    ``snr``, ``information``, and ``zeta`` always report physical statistics
+    of the weight actually used; scene-independent statistics appear only
+    under ``*_scene_independent``.
+
+    Attributes
+    ----------
+    flux : ndarray
+        Calibrated flux estimates ``F-hat = Re[omega^H D]`` (or
+        ``omega . (V D)`` under transform ``V``; Eqs. "flux-estimator",
+        "joint-flux-estimator").
+    flux_err : ndarray
+        1-sigma random uncertainty ``(omega^H Delta omega)^{1/2}`` from one
+        `PhysicalDifferenceCovariance` action (first equality of Eqs.
+        "flux-variance", "joint-flux-variance"; excludes static-scene bias of
+        Eq. "flux-bias"). Under ``covariance='scene-independent'``, ``NaN``
+        if any exposure lacks ``physical_noise``.
+    snr : ndarray
+        Observed significance ``flux / flux_err`` (cf. Eq. "transient-snr",
+        which uses true flux ``F_b``).
+    information : ndarray
+        Physical flux information ``I = 1 / Var`` of the weight actually used.
+    zeta : ndarray
+        S/N retention ``(I / I_inf)^{1/2}`` (Eq. "snr-retention") of the
+        weight used against the physical-``Xi`` science-only baseline
+        (Eq. "ideal-reference-snr") on the full valid transformed domain.
+    zeta_info : list of dict
+        Baseline variance, provenance, baseline solve summary, and any
+        unavailable reason when ``zeta`` is ``NaN``.
+    information_calibration : ndarray
+        Diagnostic ``1 / (script-G_b^{-1})^{11}`` (second equality of
+        Eq. "flux-variance") for the optimal physical weight; ``NaN`` for
+        template or scene-independent weights.
+    flux_err_scene_independent, snr_scene_independent : ndarray
+        Scene-independent 1-sigma error and observed significance at
+        ``script-C`` (Eq. "practical-background-covariance"); populated only
+        under ``covariance='scene-independent'`` (``NaN`` otherwise).
+    information_scene_independent, zeta_scene_independent : ndarray
+        Scene-independent flux information and S/N retention against ``Xi~``;
+        populated only under ``covariance='scene-independent'`` (``NaN``
+        otherwise).
+    positions : ndarray, shape (Npos, 2)
+        Adopted shared-plane candidate positions.
+    weight : str
+        Weight kind: ``'optimal'``, ``'optimal(scene-independent)'``,
+        ``'template'``, or their ``'(transformed...)'`` variants under ``V``.
+    covariance : {'physical', 'scene-independent'}
+        Requested covariance route (App. B Eq. "om-model").
+    component : {'physical', 'scene-independent', 'mixed'}
+        Actual covariance component behind the physical statistics (per-image
+        details in ``image_components``).
+    frame : {'native', 'transformed'}
+        Coordinate space of ``weights``.
+    cg_info : list of list of CGInfo
+        Per-position outer CG records for the weight (and output-space
+        scene-independent baseline when applicable; physical ``zeta`` baseline
+        solves live in ``zeta_info[i]['baseline_solve_summary']``). Unconverged
+        solves raise `solve.ConvergenceError` unless
+        ``SceneFitConfig.allow_unconverged`` is ``True``.
+    solve_summary : list of dict
+        Per-position aggregate of ``outer_solves``, ``nested_solves``,
+        ``iterations``, ``true_residual_max``, and ``converged``.
+    weights : list of ndarray
+        Calibrated flat weight vector ``omega`` per position in ``frame``
+        coordinates.
 
     Paper
     -----
@@ -1048,75 +914,57 @@ def _missing_physical_maps(diff) -> list:
 
 
 class PhysicalDifferenceCovariance:
-    r"""Matrix-free PHYSICAL covariance of the native difference,
-    Delta|_I (paper Eq. "cd" / "joint-cd" at V = I), at the per-pixel
-    physical variance maps of the images (the diagonal input covariances
-    to which Section 5 restricts the implementation): the second lines of
-    Eqs. "matrix-free-background-action" (reference-only) and
-    "joint-matrix-free-covariance-action" (joint member) -- actions
-    P3 / P4 of Table 1, in its 'Photometry' group -- which differ
-    from the scene-independent `SceneIndependentDifferenceCovariance` only
-    in the input covariances,
+    r"""Matrix-free physical covariance ``Delta|_I`` of the native difference.
+
+    Evaluates actions P3 (reference-only) and P4 (joint member) of Table 1
+    (second lines of Eqs. "matrix-free-background-action" and
+    "joint-matrix-free-covariance-action"; Eqs. "cd", "joint-cd" at ``V = I``)
+    from per-pixel diagonal physical variance maps:
 
         Delta v   = B Q H[Sigma] q + Xi v,                 q = Q B^H v,
         Delta_J v = B Q_J (H_J[Sigma, Xi] q - B^H c[Xi]) - b_J[Xi] + Xi v,
 
-    with q = Q B^H v the coefficient vector of Eq.
-    "covariance-first-pass" (the paper's fraktur q), H[Sigma] =
-    A^H Sigma~^{-1} Sigma Sigma~^{-1} A (Eq. "normal-matrix-of-covariance";
-    H[Sigma~] = H), H_J[Sigma, Xi] = H[Sigma] + sum_{script-b}
-    B_{script-b}^H M_{script-b} Xi_{script-b} M_{script-b} B_{script-b}
-    over the fitted science exposures script-b (Eq.
-    "joint-normal-matrix-of-covariance"), and the two cross vectors of
-    the differenced member, fraktur c[Xi] = M Xi v from the trial vector
-    (Eq. "joint-cross-vector-c") and fraktur b_J[Xi] = Xi M B q from the
-    coefficient vector (Eq. "joint-cross-vector-b").  Each action
-    costs one adjoint and one forward action of B, two solution-map
-    applications (Eq. "solution-map-action"), and a forward plus
-    adjoint action of every reference (and fitted science) exposure;
-    a joint member adds one adjoint action of B for B^H fraktur c[Xi]
-    and one forward action for fraktur b_J[Xi].  These are the counts
-    and the order of Table 1: P3 = R4, S5, P1, S5, R3 and P4 = R4, S6,
-    R4, R3, P2, S6, R3 (the cross vectors right after q), with P1 / P2 =
-    ``normal_apply``, the normal matrices at the physical covariances.
+    where ``q`` is Eq. "covariance-first-pass", ``normal_apply`` implements
+    P1/P2 (``H[Sigma]``, Eq. "normal-matrix-of-covariance", and
+    ``H_J[Sigma, Xi]``, Eq. "joint-normal-matrix-of-covariance"),
+    ``c[Xi] = M Xi v`` (Eq. "joint-cross-vector-c"), and
+    ``b_J[Xi] = Xi M B q`` (Eq. "joint-cross-vector-b"). Wrapping with a
+    transform ``V`` yields the delivered physical covariance
+    ``V Delta|_I V^H`` (Eq. "delivered-physical-covariance", Table 1 P5/P6)
+    used by `support_weight` and `delivered_variance`; ``quadratic_form``
+    evaluates ``omega^H Delta|_I omega`` on native weights.
 
-    It is the covariance behind the photometric weight of Sec. 5.6: the
-    action of the delivered covariance Delta-bullet = V Delta|_I V^H
-    (Eq. "delivered-physical-covariance", both constructions; actions
-    P5 = W5, P3, W3 and P6 = W6, P4, W4 of Table 1) is the adjoint
-    whitening, this action, and the whitening, which `support_weight`
-    runs inside its conjugate gradients and `delivered_variance` applies
-    to a delivered weight; ``quadratic_form`` gives the physical variance
-    omega^H Delta|_I omega of a native weight.
+    Parameters
+    ----------
+    diff : DifferenceResult
+        Native difference frame. Physical variance maps are read from
+        ``physical_noise`` on all reference exposures, fitted science
+        exposures, and ``diff.science``; any exposure lacking one falls back
+        to ``noise`` with one logged warning.
+    tol : float, default 1e-3
+        Relative tolerance for the nested solution-map solves
+        (Eq. "solution-map-action").
+    maxiter : int, default 1500
+        Default outer CG cap for `solve`. Nested solution-map solves receive
+        at least ``SceneFitConfig.maxiter`` and obey the fit's convergence
+        policy.
 
-    The physical variance maps are READ FROM THE IMAGES:
-    ``physical_noise`` of every reference exposure, of every fitted
-    science exposure of a joint model and of the differenced exposure
-    (``diff.science``).  An image without one enters with its
-    scene-independent variance (``noise``: Sigma~ / Xi~), and ONE warning
-    names every such image; the scene-independent covariance itself is
-    `SceneIndependentDifferenceCovariance`.  ``component`` reports the
-    covariance the action actually uses: 'physical', 'scene-independent'
-    (every image fell back) or 'mixed', and ``image_components`` the
-    per-image record.
-    ``science_physical_variances`` holds the physical Xi of the fitted
-    science exposures of a joint model (one flat device map each; empty
-    for a reference-only model), ``xi`` the one of the differenced
-    exposure.  ``weighted_science_exposures`` are those fitted science
-    exposures (each with its weighting operator M of Eq.
-    "joint-deflated-precision"; empty for a reference-only model) and
-    ``weighted_science_exposure`` the differenced exposure's own entry
-    (None when it did not take part in the fit).
+    Attributes
+    ----------
+    component : {'physical', 'scene-independent', 'mixed'}
+        Actual covariance component used across inputs (per-image provenance
+        in ``image_components``).
+    xi : array
+        Physical variance map of the differenced exposure.
+    science_physical_variances : list
+        Physical variance maps of fitted science exposures (empty for
+        reference-only models).
+    weighted_science_exposures : list
+        Fitted science exposures with their weighting operators ``M``
+        (Eq. "joint-deflated-precision").
+    weighted_science_exposure : WeightedScienceExposure or None
+        Differenced exposure's entry if it participated in the joint fit.
 
-    tol, maxiter   : controls of the nested solution-map solves (defaults
-                     tol = 1e-3, maxiter = 1500); the budget is at
-                     least the fit's own ``SceneFitConfig.maxiter`` (the
-                     inner systems are the fit's systems, Eq.
-                     "solution-map-action"), so a small ``maxiter`` cannot
-                     truncate them.  The nested solves follow the fit's
-                     convergence policy.
-                     ``maxiter`` as given is also the default iteration cap
-                     of the outer conjugate gradients of `solve`.
     Paper
     -----
     Sec. 5.4 (sec:computable-statistics), Native Difference and Its Covariances.
@@ -1306,6 +1154,36 @@ class PhysicalDifferenceCovariance:
         self.inner_iterations += int(it)
         return y
 
+    def _physical_terms(self, q, many):
+        """Apply the physical diagonal between weightings, references first."""
+        jobs = [(op, None, mid) for op, mid in zip(self.ops, self._ref_mid)]
+        jobs.extend((member.op, member, xi) for member, xi in zip(
+            self.weighted_science_exposures, self.science_physical_variances))
+        weight = _apply_weighting_many if many else _apply_weighting
+
+        def action(job):
+            op, member, variance = job
+            pixels = op.apply_many(q) if many else op.apply(q)
+            if member is not None:
+                pixels = weight(member, pixels)
+            pixels = variance * pixels
+            if member is not None:
+                pixels = weight(member, pixels)
+            return op.adjoint_many(pixels) if many else op.adjoint(pixels)
+
+        if (self.xp is np and all(type(op) is ResponseOperator for op, _, _ in jobs)
+                and len({id(op) for op, _, _ in jobs}) == len(jobs)):
+            terms = _cpu_map(action, jobs)
+        else:
+            # Enqueue all private streams before joining any of them.
+            pairs = [job[0]._run_async(lambda job=job: action(job)) for job in jobs]
+            self._ref_normal._join(pairs)
+            terms = [part for part, _ in pairs]
+        out = terms[0]
+        for part in terms[1:]:
+            out = out + part
+        return out
+
     def normal_apply(self, q):
         r"""H[Sigma] q (reference-only) or H_J[Sigma, Xi] q (joint model)
         on a coefficient vector: R1, R2 for every reference exposure,
@@ -1332,24 +1210,7 @@ class PhysicalDifferenceCovariance:
           \Xi^\circ_{\ell'm'}(\mathscr b) \mathcal M^{m'm}(\mathscr b)
           \bigl[B_{m\gamma}(\mathscr b)h^\gamma\bigr]
         """
-        # every term is enqueued on its operator's private stream before
-        # any join (`ResponseOperator._run_async` is synchronous without
-        # one), then the caller stream joins all events and the terms
-        # are summed in the serial order: references first, sciences next.
-        pairs = [op._run_async(
-            lambda op=op, mid=mid: op.adjoint(mid * op.apply(q)))
-            for op, mid in zip(self.ops, self._ref_mid)]
-        pairs += [member.op._run_async(
-            lambda member=member, xi_b=xi_b: member.op.adjoint(
-                _apply_weighting(
-                    member, xi_b * _apply_weighting(member, member.op.apply(q)))))
-            for member, xi_b in zip(self.weighted_science_exposures,
-                                    self.science_physical_variances)]
-        self._ref_normal._join(pairs)
-        out = pairs[0][0]
-        for part, _ in pairs[1:]:
-            out = out + part
-        return out
+        return self._physical_terms(q, many=False)
 
     def apply(self, v):
         r"""Delta|_I v on the valid science pixels (device complex vector
@@ -1402,21 +1263,7 @@ class PhysicalDifferenceCovariance:
         (joint: H_J[Sigma, Xi] q) per row through the batched response
         actions (`apply_many` / `adjoint_many`, the mid weights broadcast
         over the batch axis)."""
-        pairs = [op._run_async(
-            lambda op=op, mid=mid: op.adjoint_many(mid[None, :] * op.apply_many(q)))
-            for op, mid in zip(self.ops, self._ref_mid)]
-        pairs += [member.op._run_async(
-            lambda member=member, xi_b=xi_b: member.op.adjoint_many(
-                _apply_weighting_many(
-                    member, xi_b[None, :] * _apply_weighting_many(
-                        member, member.op.apply_many(q)))))
-            for member, xi_b in zip(self.weighted_science_exposures,
-                                    self.science_physical_variances)]
-        self._ref_normal._join(pairs)
-        out = pairs[0][0]
-        for part, _ in pairs[1:]:
-            out = out + part
-        return out
+        return self._physical_terms(q, many=True)
 
     def apply_many(self, V):
         r"""`apply` on every row of V (M, nsamp) -> (M, nsamp): the second
@@ -1456,99 +1303,85 @@ class PhysicalDifferenceCovariance:
         return float(self.xp.vdot(v, self.apply(v)).real)
 
 
+def _support_transform(transform, support):
+    """Drop disjoint windows only for the projected actions P V and V^H P."""
+    if transform is not None:
+        from .whitening import WhiteningTransform
+
+        if type(transform) is WhiteningTransform and len(transform.tiling) > 1:
+            return transform._overlap(support)
+    return transform
+
+
 def support_weight(diff: DifferenceResult, x_adopted, covariance, transform=None,
                    radius=None, iterations=3, details=None):
-    r"""The photometric weight omega-bullet_oslash of paper Sec. 5.6, for
-    either construction (Eqs. "transformed-triplet",
-    "photometric-columns", "local-weight", "adopted-weight-calibration";
-    the steps 'Transformed adopted template triplet', 'Linear solves',
-    'Template calibration matrix' and 'Photometric weight' of the
-    companion note action_flow, Parts II / III): full frame,
-    support-confined, conjugate gradients.
+    r"""Compute the support-confined photometric weight ``omega-bullet`` (Sec. 5.6).
 
-    The weight lives on the support S_b of Eq. "photometric-columns" --
-    the valid pixels within ``radius`` (shared-plane science-pixel
-    units) of the adopted position ``x_adopted`` (the paper's
-    x-check_{*,b}) -- and is zero elsewhere; no cutout is taken
-    anywhere.  Its three columns Z-bullet, one per column of the adopted
-    template triplet, are independent conjugate-gradient iterates, started
-    from zero and stopped after at most ``iterations`` steps, for the
-    support-restricted systems of Eq. "photometric-columns",
+    Solves three independent full-frame, support-restricted CG systems (from
+    zero, stopped after at most ``iterations`` steps) for the transformed
+    adopted template triplet ``script-T-bullet = V T`` (Eqs.
+    "joint-tangent-columns", "transformed-triplet", "photometric-columns"):
 
         [Delta-bullet Z-bullet_c - script-T-bullet_c] ~ 0 on S_b,
         Z-bullet_c = 0 off S_b,
-        script-T-bullet = V T  (Eq. "transformed-triplet"),
+        omega-bullet = Z-bullet (script-G-bullet^{-1})^{c1},
+        script-G-bullet_{cc'} = script-T-bullet_c^H Z-bullet_{c'}
 
-    as Sec. 5.6 prints them: every CG vector keeps the full frame size,
-    the trial vector is zeroed outside S_b before AND after each
-    Delta-bullet action, and the right-hand side is the c-th column of
-    script-T-bullet zeroed outside S_b.  Delta|_I is the covariance
-    object's action (`PhysicalDifferenceCovariance`: the full physical
-    covariance of the native difference, Sec. 5.4) and V the optional
-    ``transform`` (`whitening.WhiteningTransform`, the adopted whitening
-    V-bullet); each product Delta-bullet x = V Delta|_I V^H x is one
-    covariance action (Eq. "delivered-physical-covariance"; action P5 /
-    P6 of Table 1).
-    The weight is the calibrated combination of Eq. "local-weight",
-    omega-bullet = Z-bullet (script-G-bullet^{-1})^{c1} with the 3 x 3
-    TEMPLATE CALIBRATION MATRIX script-G-bullet_{cc'} =
-    script-T-bullet_c^H Z-bullet_{c'}, so the weight calibration
-    condition omega^H script-T-bullet_c = delta_{1c} of Eq.
-    "adopted-weight-calibration" holds for any columns with
-    nonsingular script-G-bullet, up to numerical precision.  The
-    nonsingularity check that Sec. 5.6 prescribes is: an exactly
-    singular script-G-bullet, a non-finite weight, or a calibration
-    response off e_1 by more than 1e-6 raises ValueError.  A condition
-    number of script-G-bullet above 1e12 is logged as a warning and
-    returned as ``details['calibration_cond']``, not refused: a
-    near-degeneracy that leaves the calibration attainable, e.g. two
-    almost equal dipole columns, is accepted.  Calibration preserves the
-    template response; a residual mean in the difference still enters
-    the flux as the bias of Eq. "computable-flux-bias".  The support
-    and iteration count control the approximation to the
-    minimum-variance weight of Eq. "flux-weight" and should be
-    checked for the use case (a few iterations typically retain nearly
-    all attainable information even under a bright host).  The
-    first calibrated iterate is the white-noise template weight; further
-    iterates account for the supplied full covariance, including source
-    noise and residual whitening error.  No random draws enter the
-    weight; fixed-weight moment statements assume the supplied
-    ingredients are independent of the noise realization.
+    where ``Delta-bullet = V Delta|_I V^H`` (Eq. "delivered-physical-covariance",
+    Table 1 P5/P6). No image cutout is taken; vectors stay full-frame and are
+    zeroed off ``S_b`` before and after each covariance action. Calibration
+    (Eqs. "local-weight", "adopted-weight-calibration") enforces
+    ``omega^H script-T-bullet_c = delta_{1c}`` up to numerical precision;
+    static-scene residuals still enter as the bias of Eq. "computable-flux-bias".
+    No random draws enter the weight; fixed-weight moment statements assume the
+    supplied covariance and transform ingredients are independent of the noise
+    realization.
 
-    radius : support radius in shared-plane science-pixel units,
-        using the science geometry including its WCS distortion; None =
-        1.5 times the radius within which the transformed template
-        exceeds 1e-3 of its peak, at least 4 px.  This is an adopted
-        footprint rule (the paper prescribes "a prescribed radius"), not
-        a guarantee that a larger support retains no additional
-        information.
-    iterations : conjugate-gradient steps per column (3 by default,
-        the paper's "a few iterations"; 1 reproduces the matched filter
-        of the transformed difference).
-    Calibration always uses the adopted triplet of eq:joint-tangent-columns:
-    the flux response and both positional derivatives. The same triplet is
-    transformed by V and used by the weight and the science-only baseline.
-    The difference of a scene-only member of a joint fit (its adopted
-    template has no valid pixel) has no photometric weight:
-    ValueError naming the reason.
+    Parameters
+    ----------
+    diff : DifferenceResult
+        Native difference frame. Raises ``ValueError`` for a scene-only joint
+        member (no valid template pixels).
+    x_adopted : array-like, shape (2,)
+        Adopted transient position ``x-check_{*,b}`` in shared-plane units.
+        On a joint-fit member, must match the member's protected fitted
+        position (displaced positions raise ``ValueError``).
+    covariance : PhysicalDifferenceCovariance or similar
+        Native difference covariance operator ``Delta|_I`` (Sec. 5.4).
+    transform : object or None, optional
+        Optional science-side transformation ``V`` with ``apply`` / ``adjoint``
+        (e.g. `whitening.WhiteningTransform`); ``None`` uses ``V = I``.
+    radius : float or None, optional
+        Support radius for ``S_b`` in shared-plane science-pixel units (using
+        the WCS-distorted science geometry). ``None`` uses ``max(4.0, 1.5 * foot)``
+        where ``foot`` is the 1e-3-of-peak radius of ``V t``.
+    iterations : int, default 3
+        CG steps per triplet column (1 reproduces the transformed matched
+        filter; further steps incorporate full covariance and residual
+        whitening error).
+    details : dict, optional
+        If provided, populated with ``Z``, ``support``, radius/footprint info,
+        calibration response, ``calibration`` (3x3), ``calibration_cond``,
+        per-column residuals, iteration/action counts, and ``component``.
 
-    Returns (omega, info): the flat weight in the coordinates of
-    ``transform`` (native when None), zero off the support, and the
-    inverse-diagonal diagnostic 1/(script-G-bullet^{-1})^{11}, or None
-    when that diagonal is not positive and finite.  Independently stopped
-    CG columns generally give a nonsymmetric script-G-bullet, which the
-    paper calls the template calibration matrix: this diagnostic
-    is not required for calibration and does not generally equal the
-    inverse variance before convergence.  Publish the variance from
-    `delivered_variance` (one exact covariance action, Eq.
-    "computable-flux-variance") instead.  ``details`` (a dict) receives
-    the column names and columns ``Z``, the support mask, radius,
-    footprint radius and pixel count, the calibration response, the
-    3 x 3 calibration matrix (calibration) and its condition number
-    (calibration_cond),
-    the per-column relative residuals, the iteration count, the
-    number of covariance actions spent and the ``component`` the
-    covariance action reports.
+    Returns
+    -------
+    omega : ndarray
+        Flat calibrated weight in ``transform`` coordinates (zero off ``S_b``).
+    info : float or None
+        Diagnostic ``1 / (script-G-bullet^{-1})^{11}``, or ``None`` if not
+        positive and finite. Because independently stopped CG columns can yield
+        a nonsymmetric ``script-G-bullet``, this diagnostic does not generally
+        equal the inverse variance; compute publishable variance with
+        `delivered_variance` (Eq. "computable-flux-variance").
+
+    Raises
+    ------
+    ValueError
+        If ``diff`` is a scene-only joint member, ``script-G-bullet`` is
+        singular, the weight is non-finite, or calibration deviates from
+        ``e_1`` by more than ``1e-6``. A condition number above ``1e12`` logs
+        a warning without raising.
 
     Paper
     -----
@@ -1611,6 +1444,7 @@ def support_weight(diff: DifferenceResult, x_adopted, covariance, transform=None
     if not support.any():
         raise ValueError(f"empty support at {tuple(x_adopted)} with radius {radius}")
     sup_mask = support.astype(float)
+    transform = _support_transform(transform, support)
     actions = [0]
     batches = [0]
     apply_many = (getattr(covariance, "apply_many", None)
@@ -1774,6 +1608,7 @@ def delivered_variance(covariance, omega, transform=None):
     if not np.all(np.isfinite(om)):
         raise ValueError("photometric weight must be finite on valid delivered pixels")
     xp = getattr(covariance, "xp", np)
+    transform = _support_transform(transform, om != 0)
     u_nat = np.asarray(transform.adjoint(om), float).ravel()        # W5 / W6: V^H omega
     delta_u = covariance.apply(xp.asarray(u_nat.astype(complex)))   # P3 / P4: Delta|_I (V^H omega)
     delta_u = np.asarray(_to_host(delta_u)).real.astype(float).ravel()
@@ -1999,10 +1834,20 @@ def _theta_columns(transform, variance, T_trans, tol, maxiter, allow_unconverged
         return np.asarray(transform.apply(
             var * np.asarray(transform.adjoint(np.asarray(x, float)), float)), float)
 
+    def solve_column(c):
+        return pcg(apply_theta, T_trans[:, c], precond=None, tol=tol,
+                   maxiter=maxiter, xp=np, label=f"{label} column {c + 1}")
+
+    from .whitening import WhiteningTransform
+
+    indices = range(T_trans.shape[1])
+    # A multi-window transform already distributes the work over its windows.
+    if type(transform) is WhiteningTransform and len(transform.tiling) == 1:
+        solved = _cpu_map(solve_column, indices)
+    else:
+        solved = map(solve_column, indices)
     cols = []
-    for c in range(T_trans.shape[1]):
-        w, info = pcg(apply_theta, T_trans[:, c], precond=None, tol=tol,
-                      maxiter=maxiter, xp=np, label=f"{label} column {c + 1}")
+    for w, info in solved:
         check_converged(info, allow_unconverged=allow_unconverged)
         if records is not None:
             records.append(info)
@@ -2145,65 +1990,60 @@ def covariance_solve(diff: DifferenceResult, values, tol=None,
 
 def transformed_weight(diff: DifferenceResult, x_adopted, transform,
                        covariance="physical", tol=None, maxiter=300):
-    r"""The frozen covariance-aware weight in the output space of a
-    general prescribed transformation V (paper App. B,
-    app:optimal-photometry), as three arrays: App. B's calibrated weight
-    of Eq. "om-optimal-weight" on the transformed adopted template triplet
-    script-T = V T (Eqs. "joint-tangent-columns",
-    "transformed-transient-template"),
+    r"""Compute the covariance-aware triplet weight in the output space of ``V``.
+
+    Implements App. B (app:optimal-photometry; Eq. "om-optimal-weight") on the
+    transformed adopted template triplet ``script-T = V T`` (Eqs.
+    "joint-tangent-columns", "transformed-transient-template"; single-template
+    ``K = 1`` is not supported):
 
         omega = Z (script-G^{-1})^{c1},   Z = (V Delta V^H)^+ script-T,
-        script-G_{cc'} = script-T_c^H Z_{c'}   (inverted as computed),
+        script-G_{cc'} = script-T_c^H Z_{c'}   (inverted as computed).
 
-    by default at the physical covariance Delta = Delta|_I (App. B's
-    Delta of Eq. "om-model"): the weight
-    `measure_flux(..., weight="optimal", transform=V)` returns inside a
-    `PhotometryResult`.  The single-template K = 1 form is not supported.
+    Template, covariance, and calibration all use the exact same ``V``
+    (one-map consistency). For rank-deficient ``V``, ``script-T`` lies in
+    ``Range(V Delta V^H)`` (Eq. "om-range-propagation"), so zero-initialized
+    CG converges to the pseudoinverse solution obeying
+    Eq. "om-information-bound"; for invertible ``V``, attainable information
+    equals the native value (Eq. "om-invertible-variance", Sec. 3.5).
 
-    transform : object with ``apply(x) -> (P,)`` and ``adjoint(y) -> (N,)``
-        host-float actions of V and V^H on the flat science-pixel space
-        (N = all pixels, row-major; masked pixels carry zeros).  V may
-        be rank deficient: script-T = V T lies in Range(V Delta V^H) (Eq.
-        "om-range-propagation"), so the singular system is consistent
-        and CG initialized at zero converges to the pseudoinverse
-        solution.
+    Parameters
+    ----------
+    diff : DifferenceResult
+        Native difference frame. Raises ``ValueError`` for a scene-only joint
+        member.
+    x_adopted : array-like, shape (2,)
+        Adopted shared-plane position ``x-check_{*,b}``. On a joint-fit
+        member, must match the member's protected fitted position (displaced
+        positions raise ``ValueError``).
+    transform : object
+        Linear operator with ``apply(x) -> (P,)`` and ``adjoint(y) -> (N,)``
+        host-float actions on flat science pixels (masked pixels zeroed).
+    covariance : {'physical', 'scene-independent'}, default 'physical'
+        Covariance ``Delta`` used to solve ``(V Delta V^H) Z = script-T``
+        (App. B Eq. "om-model"): `PhysicalDifferenceCovariance` or
+        `SceneIndependentDifferenceCovariance`.
+    tol : float or None, optional
+        Relative CG residual tolerance (defaults to ``model.default_solve_tol``).
+    maxiter : int, default 300
+        Maximum outer CG iterations.
 
-    Returns (tau, omega, information): tau = V t-check = script-T_{p1} (Eq.
-    "transformed-transient-template"), the transformed adopted
-    template (the first column of script-T); omega, the calibrated
-    output-space weight (omega^H script-T_c = delta_{1c}: unit response to
-    V t-check, blind to the transformed dipole images; Eq.
-    "om-optimal-calibration"); and the PHYSICAL information of that
-    weight, all host float.  The weight lives in the output space of V:
-    its flux is omega . (V D), and it is the vector to hand to
-    ``undula.mc`` products together with ``transform=V``.
-
-    covariance : 'physical' (default): the columns solve (V Delta V^H) Z = script-T
-        with the physical `PhysicalDifferenceCovariance` of the product
-        (maps read from the images).  'scene-independent':
-        the same prescription at script-C
-        (`SceneIndependentDifferenceCovariance`).  On either route
-        ``information`` = 1 / (omega^H V Delta|_I V^H omega), the physical
-        variance of the weight returned, from one further physical
-        covariance action through the chain of Table 1 (P5 / P6,
-        `delivered_variance`; the first equality of Eq. "flux-variance").
-        On the scene-independent route that needs every image's physical
-        map (``physical_noise``): without one ``information`` is NaN and
-        the photometry engine's message naming the images is logged.  The
-        statistics of the scene-independent weight at script-C are
-        `measure_flux(diff, positions=x_adopted, covariance="scene-independent",
-        transform=V)` (``information_scene_independent``, ...).
-    tol : relative residual of the conjugate gradients (checked);
-        default the model's ``default_solve_tol``.
-
-    One-map consistency: whatever V is passed here defines the product;
-    template, covariance, and calibration all use this same V, never
-    a different approximation of it.  For a rank-deficient V the
-    returned information obeys Eq. "om-information-bound".  For any
-    INVERTIBLE V -- the whitening of Sec. 3.5 included -- the attainable
-    information equals the native one (Eq. "om-invertible-variance";
-    Sec. 3.5, "I_b(V) = I_b(I)").  The difference of a scene-only member
-    of a joint fit has no such weight: ValueError naming the reason.
+    Returns
+    -------
+    tau : ndarray
+        Transformed adopted template ``V t-check = script-T_{p1}`` (host float).
+    omega : ndarray
+        Calibrated output-space weight satisfying
+        ``omega^H script-T_c = delta_{1c}`` (Eq. "om-optimal-calibration");
+        flux is ``omega . (V D)``. Pass together with ``transform=V`` to
+        ``undula.mc``.
+    information : float
+        Physical information ``1 / (omega^H V Delta|_I V^H omega)`` from one
+        physical covariance action (Table 1 P5/P6, `delivered_variance`, first
+        equality of Eq. "flux-variance"). Under ``covariance='scene-independent'``,
+        returns ``NaN`` (with a logged message) if any exposure lacks
+        ``physical_noise``; use `measure_flux` for ``*_scene_independent``
+        statistics.
 
     Paper
     -----
@@ -2329,104 +2169,71 @@ def _positions(diff, positions):
 def measure_flux(diff: DifferenceResult, positions=None, tol=None,
                  maxiter=300, covariance="physical", weight="optimal",
                  transform=None) -> PhotometryResult:
-    r"""Covariance-aware matched-filter photometry at candidate positions:
-    the certification baseline of the paper's photometry (Secs. 3.4 /
-    4.3; the production weight is `support_weight`, Sec. 5.6).
+    r"""Covariance-aware matched-filter photometry at candidate positions.
 
-    For each position, F-hat = Re[omega^H D] (Eq. "flux-estimator" /
-    "joint-flux-estimator"; with a transformation V, omega . (V D)),
-    sigma_F = Var^{1/2} with Var = omega^H Delta omega the PHYSICAL
-    variance of the weight used (first equality of Eq. "flux-variance" /
-    "joint-flux-variance", one action of `PhysicalDifferenceCovariance`,
-    maps read from the images), the observed significance
-    Z = F-hat / sigma_F, information = 1 / Var, and the S/N retention
-    zeta = (information / I_inf)^{1/2} of Eq. "snr-retention", with I_inf
-    the baseline of Eqs. "ideal-reference-weight" / "ideal-reference-snr"
-    at the physical Xi (Theta = V Xi V^H) built on the SAME calibration
-    templates as the weight.
+    Certification baseline of the paper's photometry (Secs. 3.4, 4.3;
+    production runs use `support_weight`, Sec. 5.6). Always calibrates on the
+    adopted template triplet (eq:joint-tangent-columns; flux plus two
+    positional derivatives) and evaluates ``F-hat = Re[omega^H D]`` (or
+    ``omega . (V D)``; Eqs. "flux-estimator", "joint-flux-estimator"),
+    physical 1-sigma uncertainty ``(omega^H Delta omega)^{1/2}`` (first
+    equality of Eqs. "flux-variance", "joint-flux-variance"), observed
+    significance ``Z = F-hat / sigma_F``, physical information ``1 / Var``,
+    and S/N retention ``zeta = (I / I_inf)^{1/2}`` (Eqs. "snr-retention",
+    "ideal-reference-weight", "ideal-reference-snr") against physical ``Xi``.
 
-    covariance : 'physical' (default) or 'scene-independent': the
-                covariance of the request. With weight='optimal' it is
-                the covariance used to construct the calibrated weight:
-                'physical' gives the paper's weight of Eqs. "flux-weight" /
-                "joint-flux-weight" (the covariance-aware columns
-                Z = Delta^+ T are converged conjugate-gradient solves with
-                the physical action as the operator); 'scene-independent'
-                forms the weight with script-C (Eq.
-                "practical-background-covariance") and returns its
-                statistics at script-C as ``flux_err_scene_independent``,
-                ``snr_scene_independent``, ``information_scene_independent``
-                and ``zeta_scene_independent``, while ``flux_err``,
-                ``snr``, ``information`` and ``zeta`` are the physical
-                statistics of that same weight when every image carries
-                its physical map, and NaN with a logged message naming
-                the images without one otherwise.  With weight='template'
-                the weight does not depend on it; it selects which
-                statistics are filled the same way.  On the physical
-                route an image without a physical map enters with its
-                scene-independent variance, with one logged warning, and
-                ``component`` records it.
+    Parameters
+    ----------
+    diff : DifferenceResult
+        Native difference frame. Raises ``ValueError`` for a scene-only joint
+        member at any position.
+    positions : array-like, shape (2,) or (Npos, 2), optional
+        Adopted shared-plane positions ``x-check``. For a joint-fit member,
+        ``None`` defaults to its profiled transient position, and any explicit
+        position must match that protected fitted position (displaced positions
+        raise ``ValueError``).
+    tol : float or None, optional
+        Relative CG tolerance for weight solves (defaults to
+        ``diff.model.default_solve_tol``).
+    maxiter : int, default 300
+        Maximum outer CG iterations per weight solve.
+    covariance : {'physical', 'scene-independent'}, default 'physical'
+        Covariance used to form the ``'optimal'`` weight (Eqs. "flux-weight",
+        "joint-flux-weight" for ``'physical'``; ``script-C`` of Eq.
+        "practical-background-covariance" for ``'scene-independent'``) and
+        select which auxiliary statistics are populated. On ``'physical'``,
+        missing ``physical_noise`` falls back to ``noise`` with one logged
+        warning (recorded in ``component``); on ``'scene-independent'``,
+        ``*_scene_independent`` hold ``script-C`` statistics while primary
+        physical fields require every exposure to carry ``physical_noise``
+        (otherwise ``NaN`` with a logged message).
+    weight : {'optimal', 'template'}, default 'optimal'
+        ``'optimal'`` solves the calibrated covariance system (App. B);
+        ``'template'`` uses the ``Xi~``-metric profiled triplet weight
+        ``U gram^{-1} e_1`` (Eq. "joint-deflated-precision", or its
+        ``Theta = V Xi~ V^H`` output-space analog under ``V``), requiring one
+        covariance action for its variance instead of a covariance solve.
+        Both carry the static bias of Eqs. "flux-bias" / "joint-flux-bias"
+        unless the difference is unbiased.
+    transform : object, 'identity', or None, optional
+        Optional science-side transformation ``V`` with ``apply`` / ``adjoint``
+        (rank-deficient allowed; solved in output space ``Delta' = V Delta V^H``,
+        Eq. "om-transformed-product", ``frame='transformed'``, variance via
+        Table 1 P5/P6 `delivered_variance`). ``None`` or ``'identity'`` (or an
+        identity object keeping all valid science pixels) stays in native
+        space; an identity object masking valid pixels acts as a general
+        selection ``V = diag(valid)``. Passing ``'whitening'`` raises
+        ``ValueError`` (pass the `WhiteningTransform` instance or use
+        `support_weight`).
 
-    weight    : 'optimal' (default) -- App. B's calibrated weight at the
-                covariance of the request; 'template' --
-                the Xi~-metric template weight, the flux row of the
-                profiled triplet estimator of the joint fit,
-                U gram^{-1} e_1 with U = Xi~^{-1} T and gram = T^H U (the
-                Gram matrix calligraphic-G of Eq.
-                "joint-deflated-precision"; at a member's profiled
-                position ``WeightedScienceExposure.profiled_weight``);
-                one covariance action for its variance instead of a
-                covariance solve.  It applies to any difference, a joint
-                member or not.  With a transformation V it
-                is the same prescription at Theta = V Xi~ V^H (Eq.
-                "ideal-reference-weight" in the output space of V), which
-                reduces to the native template weight at V = I.
-                Like every weight, its flux carries the bias of Eq.
-                "flux-bias" / "joint-flux-bias", which vanishes only when
-                the difference is unbiased.
-
-    Calibration always uses the adopted triplet of eq:joint-tangent-columns:
-    the flux response and both positional derivatives. The same triplet is
-    transformed by V and used by the weight and the science-only baseline.
-
-    positions : (Npos, 2) or (2,) adopted plane positions x-check of
-                candidates; for a joint-fit member exposure the default
-                (None) is the position at which its transient was
-                profiled.  A scene-only member of a joint fit (its
-                adopted template has no valid pixel) has no transient
-                flux: ValueError naming the reason, at any position.
-
-    transform : optional prescribed science-side transformation V, an
-                object with ``apply`` / ``adjoint`` (e.g. the adopted
-                whitening V-bullet, `whitening.WhiteningTransform`, or any
-                V, rank deficient allowed): the weight is solved in the
-                output space of V (Delta' = V Delta V^H, Eq.
-                "om-transformed-product"; ``frame='transformed'``), the
-                flux is omega . (V D) on the transformed difference and
-                the variance follows the chain P5 / P6 of Table 1
-                (`delivered_variance`): no weight is pulled back onto the
-                native difference.  The same triplet weight prescription
-                applies.  None or 'identity' (or an object named
-                'identity' whose ``valid`` mask keeps every valid science
-                pixel, the declared V = I of mode 2) is the native
-                difference; an object named 'identity' that masks a valid
-                science pixel is the selection V = diag(valid) and is
-                measured as a general V.  The string 'whitening' raises:
-                use `support_weight` with `delivered_variance`, or pass
-                the whitening itself.
-
-    tol, maxiter : the conjugate gradients behind the weight (checked);
-                ``tol`` defaults to the model's ``default_solve_tol``.
-
-    Returns a `PhotometryResult`; its ``converged`` aggregates every solve
-    behind each position, the solution-map solves nested in each
-    covariance action included, and ``component`` records the covariance
-    behind the quoted physical statistics.
-    If explicitly allowed certification weight solves miss tolerance,
-    retention is withheld with reason ``unconverged-weight-solve`` and
-    their summary in ``zeta_info``. A separately converged variance action
-    remains available. This does not require convergence of the prescribed
-    finite-iteration production construction in ``support_weight``.
+    Returns
+    -------
+    PhotometryResult
+        Aggregates every outer and nested solve in ``converged`` and records
+        covariance provenance in ``component``. If unconverged weight solves
+        are explicitly allowed, ``zeta`` is withheld with reason
+        ``'unconverged-weight-solve'`` in ``zeta_info`` while a converged
+        variance action remains available.
 
     Paper
     -----

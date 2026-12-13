@@ -1,79 +1,46 @@
-"""Preconditioned conjugate gradients, ridge, and iterated Tikhonov.
+"""Preconditioned conjugate gradients, ridge, and iterated Tikhonov (Sec. 5.3).
 
-This is the numerical layer of the paper's Section 5 ("Matrix-Free
-Computation").  The static-scene fit of either construction is the
-regularized workflow of Sec. 5.3, written with the construction label
-oslash of Section 5 (omitted for the reference-only construction, J for
-the joint one):
+Implements the matrix-free solver layer of Sec. 5 ("Matrix-Free Computation")
+for both reference-only and joint constructions (construction label ``oslash``
+omitted for reference-only, ``J`` for joint):
 
     H_{oslash,lam} := H_oslash + lam I,
-    H_{oslash,lam} fhat_{oslash,lam,0}    = rho_oslash,
-    H_{oslash,lam} fhat_{oslash,lam,iota} = rho_oslash + lam fhat_{oslash,lam,iota-1},
-                                                      iota = 1, ..., k,
+    H_{oslash,lam} fhat_0    = rho_oslash,
+    H_{oslash,lam} fhat_iota = rho_oslash + lam fhat_{iota-1},  iota = 1..k
 
-(Eqs. "generic-ridged-normal-matrix" / "static-refinement-workflow").
-Every round is a linear system with the same matrix and a different
-right-hand side, solved by CG preconditioned with diag(H_{oslash,lam})
-from the action of H_{oslash,lam} on a trial coefficient vector alone.
-`ridged_solve` solves round iota for its INCREMENT: with
-r_iota := rho_oslash - H_oslash fhat_{iota-1},
+(Eqs. "generic-ridged-normal-matrix", "static-refinement-workflow"). Each
+refinement round solves for its increment ``H_{oslash,lam} delta = r_iota``
+from zero with ``r_iota = rho_oslash - H_oslash fhat_{iota-1}`` and tolerance
+judged relative to ``|r_iota|``.
 
-    H_{oslash,lam} delta_iota = r_iota   (from zero),
-    fhat_iota = fhat_{iota-1} + delta_iota,
+Solution Map and Exact Limit
+----------------------------
+- `ridged_solve` / `ridged_solve_many` / `q_apply` : Evaluate the linear
+  solution map ``Q_{lam,k} = H_lam^{-1} sum_{iota=0}^k (lam H_lam^{-1})^iota``
+  (Eqs. "regularized-reconstruction", "joint-solution-map",
+  "reference-reconstruction-map", "solution-map-action") with per-mode
+  shrinkage ``1 - (lam / (s_r + lam))**(k + 1)``. Reusing `ridged_solve` with
+  an arbitrary RHS ``v`` ensures the fit and downstream covariance actions
+  share one exact solver chain (accessed via `SceneModel.q_apply` /
+  `q_apply_many`).
+- Exact limit (``lam=0``) : Runs unpreconditioned CG from zero so iterates stay
+  in ``Range(H)`` and, for any compatible right-hand side ``rhs in Range(H)``,
+  converge to the Moore-Penrose solution ``H^+ rhs`` (Eqs. "scene-estimator",
+  "joint-scene-solution"), skipping refinement rounds. When an incompatible
+  ``rhs`` outside ``Range(H)`` leaves a relative true residual above ``tol``,
+  standalone solvers record ``converged=False`` in `CGInfo` while model-level
+  callers raise via `check_converged`.
 
-which is the same round of Eq. "static-refinement-workflow" (substitute
-fhat_iota = fhat_{iota-1} + delta_iota), with the CG tolerance judged relative
-to |r_iota| instead of |rho_oslash + lam fhat_{iota-1}|.  The estimate
-after k refinement steps, fhat_{oslash,lam,k}, is the static-scene fit
-delivered.
-
-Closed form (paper Eq. "regularized-reconstruction", Section 3.2; joint
-Eq. "joint-solution-map"; the reconstruction map G = Q A^H Sigma~^{-1}
-is Eq. "reference-reconstruction-map"; the action is Eq.
-"solution-map-action"): the converged workflow is the fixed linear map
-
-    fhat_{lam,k} = Q_{lam,k} rho,
-    Q_{lam,k} := H_lam^{-1} sum_{iota=0}^{k} (lam H_lam^{-1})^iota,
-
-a Hermitian polynomial in H_lam^{-1}.  On an eigenmode of H with
-sensitivity s_r the map multiplies the Moore-Penrose coefficient by the
-shrinkage factor phi_{lam,k,r} = 1 - (lam/(s_r+lam))^(k+1).  `q_apply`
-evaluates Q_{lam,k} v exactly as Eq. "solution-map-action" prescribes:
-it reruns the fit's own scheme, `ridged_solve` in its increment form,
-with v in place of rho_oslash, so that the fit and the solution map
-applied to rho are one computation at ANY tolerance.  The application
-of Q is the primitive
-behind every covariance product of the package (Pi_{lam,k} = Q H Q at
-the scene-independent covariance, the difference covariance, the
-background whitener, cross-epoch terms); those callers reach it through
-the cached `SceneModel.q_apply` / `q_apply_many` of `undula.reference`,
-and the module-level `q_apply` here is the same chain as a standalone
-primitive on a bare operator callable (`ridged_solve_many` is the
-batched chain).
-
-The exact choice lam = 0: every solve then runs WITHOUT a
-preconditioner from a zero start, so that on a singular normal matrix
-the CG iterates stay in Range(H) and converge to the Moore-Penrose
-solution of Eqs. "scene-estimator" / "joint-scene-solution" (a Jacobi
-preconditioner would select the solution of minimum diag(H)-norm
-instead), and the refinement rounds are skipped, Q_{0,k} = H^+.
-
-Convergence: every CG solve ends with one extra operator application
-that measures the TRUE relative residual |rhs - op(x)| / |rhs| (one
-more after each residual-replacement restart,
-see `pcg`); a solve is converged exactly when that value is
-at or below the tolerance, whatever stopped the recursion (the
-tolerance on CG's running residual, the iteration cap, or non-positive
-curvature).  The former acceptance of a curvature stop up to
-1e3 x tol (``STAGNATION_FACTOR``) is removed.  The drivers here only
-RECORD convergence (`CGInfo`); `check_converged` turns a record into a
-`ConvergenceError` (or, when explicitly allowed, a logged warning), and
-every model-level solve of `undula.reference` / `undula.joint` applies
-it and keeps the record in a `SolveRecords` log of bounded size.
-
-Symbols: lam = the ABSOLUTE ridge lambda; k = the refinement count
-(`refine` in the public configuration).  The CG driver is generic and
-is reused by the photometry covariance solves.
+Convergence Policy
+------------------
+Every CG solve measures the true relative residual
+``|rhs - op(x)| / |rhs|`` via a final operator application (and after any
+residual-replacement restart in `pcg`), succeeding iff that value meets
+``tol`` (former ``STAGNATION_FACTOR`` acceptance is removed). Drivers record
+`CGInfo`; `check_converged` raises `ConvergenceError` (or logs a warning when
+explicitly allowed), and model-level solves store compact entries in
+`SolveRecords`. Here ``lam`` is always the absolute ridge and ``k`` is
+``refine``; the generic CG driver is also reused by `undula.photometry`.
 """
 from __future__ import annotations
 
@@ -920,55 +887,57 @@ def _pcg_many(apply_many, rhs, precond=None, warm_start=None, tol=1e-9,
 def ridged_solve(apply_H, rhs, lam, precond=None, refine=0, tol=1e-9,
                  maxiter=300, xp=None, label="ridged solve",
                  on_round=None, verbose=True) -> tuple[np.ndarray, list[CGInfo]]:
-    r"""The regularized static-scene workflow of Eq.
-    "static-refinement-workflow" (Eq. "static-refinement" /
-    "joint-refinement"): the initial ridged solve H_lam fhat_0 = rhs from
-    zero, then k = `refine` refinement rounds.
+    r"""Solve the ridged normal system with ``k = refine`` iterated-Tikhonov rounds.
 
-    Round iota >= 1 is solved for its INCREMENT:
-    r_iota = rhs - H fhat_{iota-1} (formed from the true residual the
-    preceding round's convergence test already computed,
-    r_iota = r + lam delta, instead of one more application of the
-    unridged operator), H_lam delta = r_iota by CG from zero with the
-    tolerance relative to |r_iota|, fhat_iota = fhat_{iota-1} + delta.
-    This is exactly the round H_lam fhat_iota = rhs + lam fhat_{iota-1} of the
-    paper, started from the preceding iterate as Sec. 5.3 prescribes
-    (the CG iterates of delta from zero are those of fhat_iota from
-    fhat_{iota-1}); judging the tolerance relative to |r_iota| rather
-    than |rhs| prevents a warm-started round from stopping after zero
-    iterations when lam |fhat| is already below tol |rhs|, and keeps the
-    fit identical to the solution-map action.
+    Implements Eq. "static-refinement-workflow" (Eqs. "static-refinement",
+    "joint-refinement") via an initial solve ``H_lam fhat_0 = rhs`` from zero
+    followed by ``refine`` increment rounds ``H_lam delta = r_iota``
+    (``r_iota = rhs - H fhat_{iota-1}`` reused from the preceding true residual
+    without an extra ``apply_H`` call, with tolerance judged relative to
+    ``|r_iota|``). Passing an arbitrary mode vector ``g`` evaluates the
+    solution-map action ``Q_{lam,k} g`` (Eq. "solution-map-action"; used by
+    `q_apply` and `SceneModel.q_apply`). At ``lam=0``, runs one
+    unpreconditioned CG solve from zero, reaching the Moore-Penrose solution
+    ``H^+ rhs`` (Eqs. "scene-estimator", "joint-scene-solution") for
+    ``rhs in Range(H)`` and skipping refinement (standalone calls record
+    convergence in `CGInfo`, whereas model-level callers enforce convergence
+    via ``on_round`` / `check_converged`).
 
-    With an arbitrary coefficient vector g in place of rho_oslash this
-    is the solution-map action of Eq. "solution-map-action",
-    Q_{lam,k} g; `q_apply` and ``SceneModel.q_apply`` call it that way,
-    so the fit and the map are one computation.
+    Parameters
+    ----------
+    apply_H : callable
+        Unridged normal-operator action ``H`` (or ``H_J``).
+    rhs : ndarray
+        Right-hand side ``rho_oslash`` (Eq. "matfree-rhs") or arbitrary vector
+        ``g``.
+    lam : float
+        Absolute ridge parameter ``lambda >= 0``.
+    precond : callable or None, optional
+        Jacobi preconditioner on ``diag(H_lam)`` (ignored at ``lam=0``).
+    refine : int, default 0
+        Number of iterated-Tikhonov refinement rounds ``k``.
+    tol : float, default 1e-9
+        Relative CG residual tolerance per round.
+    maxiter : int, default 300
+        Maximum CG iterations per round.
+    xp : module or None, optional
+        Array module (``numpy`` by default, or ``cupy``).
+    label : str, default 'ridged solve'
+        Prefix for each round's ``CGInfo.label`` (``'<label> round <iota>'``).
+    on_round : callable or None, optional
+        Callback invoked with each round's `CGInfo` immediately after the
+        round completes (e.g. `check_converged`).
+    verbose : bool, default True
+        Log rounds at INFO when ``True`` (scene fits) or DEBUG when ``False``
+        (nested solution-map actions). Zero-iteration rounds with nonzero RHS
+        log at WARNING when ``verbose=True``.
 
-    lam = 0 (the exact choice): the solve runs without a preconditioner
-    (``precond`` is ignored) from zero, which reaches the Moore-Penrose
-    solution H^+ rhs of Eqs. "scene-estimator" / "joint-scene-solution"
-    for rhs in Range(H), and the refinement rounds are skipped
-    (Q_{0,k} = H^+: each would add H^+ (rhs - H H^+ rhs) = 0).
-
-    apply_H  : callable for the UNridged operator H_oslash (H for the
-               reference-only construction, H_J for the joint one).
-    rhs      : the right-hand side rho_oslash (rho or rho_J), formed once
-               by the caller (Eq. "matfree-rhs"); with an arbitrary g in
-               its place this is the solution-map action of Eq.
-               "solution-map-action".
-    label    : prefix of each round's ``CGInfo.label`` ("<label> round
-               iota").
-    on_round : optional callable applied to each round's CGInfo as soon
-               as the round ends (the model-level fit passes
-               `check_converged` there, so an unconverged round raises
-               before the next round runs).
-    verbose  : True (the fit): each round is logged at INFO.  False (the
-               solution-map actions, run thousands of times by the
-               covariance products): at DEBUG.
-    Returns (fhat_{lam,k}, list of CGInfo, one per round that ran).  Each
-    round's ``CGInfo.seconds`` is its wall time.  A round that ran zero iterations is
-    logged (at WARNING when its right-hand side was not zero and
-    ``verbose``).
+    Returns
+    -------
+    solution : ndarray
+        Reconstructed mode grid ``fhat_{lam,k}``.
+    infos : list of CGInfo
+        One record per executed round (with wall time in ``seconds``).
 
     Paper
     -----

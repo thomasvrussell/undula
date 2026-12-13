@@ -1,7 +1,11 @@
-# UNDULA examples
+# UNDULA 0.7.5 examples
 
 Four notebooks reproduce the four demonstrations of Hu et al. (2026), one
 each; `run_example.py` runs the same cases from the command line.
+
+The 2026-12-12 release uses the same data archives. The case settings include
+the GPU transform limit of the paper runs. Set `UNDULA_GPU_MAX_TRANS=3` before
+starting a case to run the three pairs of a rank-five response together.
 
 | Notebook | Data | What it shows |
 |---|---|---|
@@ -87,10 +91,10 @@ supernova's flux as an AB magnitude, its error and its S/N.
 
 ## What the cases give
 
-On one NVIDIA A100 GPU (`UNDULA_GPU_MAX_TRANS=2` keeps concurrent GPU NUFFT
-plans within a 40 GB card, as in the paper's benchmark), each case reproduces
-the measurement of its supernova in the paper's run. On the CPU, on the
-128 x 128 tile, each lands within about 0.01 σ of it:
+At 512 x 512 the default GPU NUFFT sub-batch in UNDULA 0.7.5 holds three
+transforms. On one NVIDIA A100 GPU each case reproduces the measurement of
+its supernova in the paper's run. On the CPU, on the 128 x 128 tile, each
+lands within about 0.01 σ of it.
 
 | Case | Paper's run, this noise draw (512 x 512) | GPU, 512 x 512 | CPU, 128 x 128 |
 |---|---|---|---|
@@ -106,10 +110,10 @@ Eq. 155 S/N (injected flux over propagated uncertainty: 34.3 and 27.7). Figure
 and 23.42 ± 0.04 AB mag, bias −0.08 % and +0.04 %, S/N 34.3 and 27.7); the
 Roman notebooks compute both from the simulation's noise-free twin.
 
-Core run times (`init + fit + whitening + photometry`; parenthetical times mark
+Earlier core run times (`init + fit + whitening + photometry`; parenthetical times mark
 when the delivered whitened difference image is ready, before photometry),
 measured one task at a time on an AMD EPYC 7763 node with one A100 GPU
-(GPU 2026-11-28, CPU 2026-12-02, memory with 0.7.4 on 2026-12-07; compare Figure 6, panel b of the paper):
+(before the changes in 0.7.5; see Figure 6, panel b of the paper):
 
 | Case | GPU (one A100), 512 x 512 | CPU (8 cores), 128 x 128 |
 |---|---|---|
@@ -120,8 +124,8 @@ measured one task at a time on an AMD EPYC 7763 node with one A100 GPU
 
 In a pipeline or multi-fit session, compiled PSF responses are reused across
 fits and runs (Figure 6, panel a); because these standalone examples keep no
-persistent cache on disk, each fresh run builds them at the start (1.0 to 2.2
-min on the GPU and 1.0 to 1.8 min on 8 physical CPU cores with UNDULA 0.7.4:
+persistent cache on disk, each fresh run builds them at the start (before
+0.7.5, 1.0 to 2.2 min on the GPU and 1.0 to 1.8 min on 8 physical CPU cores,
 8 threads per build × 1 FINUFFT thread) and prepares effective PSFs from the raw STPSF
 grids (`load & ePSF prep`: 0.2 to 1.4 min). The notebooks additionally enable
 the optional 24-draw Monte Carlo variance map and 16-draw joint leverage

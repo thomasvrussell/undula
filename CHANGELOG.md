@@ -1,5 +1,34 @@
 # Changelog
 
+## 0.7.5 (2026-12-12)
+
+The compilation and application of the PSF responses, local whitening and photometry use
+less working storage. The estimator, the rank selection and the stopping rule of the
+conjugate-gradient solves are unchanged.
+
+- On a Cartesian lattice the WCS offset vector and the weights of a bounded PSF field
+  are interpolated along the two axes. Only the samples of a stamp enter the field lookup.
+  Identical contiguous grids of stamps share one read-only copy. Each CPU thread of a
+  response build reuses its FINUFFT plan across nodes.
+- The thin SVD of the sampled responses runs alongside the independent midpoint probes
+  on the threads of the build. When only a subset of the modes enters the SVD, the right
+  factor is released at once. The basis on the full band is still obtained from the
+  selected rows as in 0.7.4.
+- At the two mode-grid sizes of the 512 × 512 examples the default GPU sub-batch holds
+  three transforms, the three pairs of a rank-five response. `UNDULA_GPU_MAX_TRANS`
+  still sets the limit explicitly. A single-transform plan is built on first use. The
+  packed actions work on at most two right-hand sides at a time and release the original
+  device grids once the Hermitian grids are in hand.
+- Whitening runs on the CPU for sets of at most eight windows. For larger sets the
+  first two calls to the transform or its adjoint also run on the CPU. Subsequent calls use
+  batched FFTs on the GPU when available. The windows are added in their original
+  order. For photometry on a support, only windows meeting that support contribute to
+  the projected action and its adjoint. The blend weights are those of the full image.
+  The template and its two position derivatives are reused at the same position.
+- On the CPU, independent exposures with compiled responses can be set up together.
+  The physical covariance terms and the filters of separate windows also run on the
+  threads of the CPU actions. Each sum is taken in its original order.
+
 ## 0.7.4 (2026-12-11)
 
 The one-time compilation of the PSF responses is faster and needs less memory; no result changes.

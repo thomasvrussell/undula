@@ -172,83 +172,53 @@ def _scene_in_band(model: SceneModel, coefficients):
 
 def fitted_scene_bias(model: SceneModel, science, omega, transform=None, coefficients=None,
                       k=None, tol=None, maxiter=None, *, return_convergence=False):
-    r"""A fitted-scene diagnostic of Eq. 153 (eq:computable-flux-bias),
-    beyond the paper (does not measure the true bias):
+    r"""Evaluate the delivered-frame flux bias proxy at a given or fitted scene.
 
-        B-bullet(f-hat) = Re[ omega^H  mu-bullet(f-hat) ],
-        mu-bullet(f-hat) = V (B (delta - P) f-hat)|_I,
+    Computes ``B-bullet(f) = Re[omega^H V (B (I - P) f)|_I]`` via
+    `SceneModel.residual_filter` (``(lam H_lam^{-1})^(k + 1)``), matching the
+    workflow's ``difference_bias`` and ``bias_fitted_scene`` rows
+    (Eqs. "computable-flux-bias", "difference-conditional-mean",
+    "joint-difference-mean", "gls-residual-operator",
+    "joint-residual-operator", "delivered-difference", "local-weight",
+    "general-scene-mean").
 
-    i.e. script-B-bullet_{oslash,b}(f) of Eq. "computable-flux-bias" (Sec.
-    5.6) evaluated with the fitted scene f-hat in place of the true static
-    scene f.  mu-bullet(f) is the static-scene bias of the delivered
-    difference, the difference-image bias mu(f) = C f of Eq.
-    "difference-conditional-mean" (joint: Eq. "joint-difference-mean") with
-    C = V B (delta - P) of Eq. "gls-residual-operator" (joint: Eq.
-    "joint-residual-operator", filter delta - P_J) and V the adopted
-    science-side transformation, applied to the valid pixels (Sec. 2
-    excludes flagged pixels) as in the delivered difference (Eq.
-    "delivered-difference": V applied to the native difference D|_I,
-    the difference at V = I); omega is the
-    delivered-frame photometric weight (omega-bullet of Eq. "local-weight";
-    any calibrated weight on the delivered frame).
+    When ``coefficients`` is ``None`` (default, beyond the paper), substitutes
+    the fitted scene ``f-hat`` for the true scene ``f``. Because
+    ``E[f-hat] = P f``, that diagnostic is structurally shrunk on weakly
+    constrained modes (by ``phi_{lam,k,r}``, Eq. "regularized-shrinkage-factor")
+    while passing fit noise, and vanishes identically at ``ridge=0``; it does
+    not measure the true bias. Passing the true scene in ``coefficients``
+    evaluates Eq. 153 (eq:computable-flux-bias) directly.
 
-    Beyond the paper: the paper defines this bias for a given static scene f
-    (Sec. 5.6); substituting the fitted scene f-hat is this package's
-    diagnostic, and it does not measure the true bias.  It is structurally
-    shrunk: E[f-hat] = P f, so its expectation is
-    Re[omega^H V B (delta - P) P f], the true bias shrunk by the factor
-    phi_{lam,k,r} of Eq. "regularized-shrinkage-factor" on the weakly
-    constrained modes that carry it, while the fit's own noise passes
-    through the filter as a noise floor (and can flip its sign).
-    With the true scene passed as ``coefficients`` it is the paper's
-    B-bullet(f) itself.  At ridge zero the diagnostic with the fitted scene
-    is zero by construction (the fitted scene lies in the range of the
-    normal matrix, which delta - P annihilates): it then says nothing about
-    the actual bias, and the workflow's records carry a note saying so.
+    Parameters
+    ----------
+    model : SceneModel or JointSceneModel
+        Fitted model supplying ``I - P`` (maps-only models require explicit
+        ``coefficients``).
+    science : ScienceExposure, DifferenceResult, or ResponseOperator
+        Target epoch supplying static response ``B`` and valid-pixel mask.
+    omega : array-like, shape (Nsamp,)
+        Delivered-frame photometric weight on the host.
+    transform : object
+        Required science-side transformation ``V`` (`WhiteningTransform` in
+        mode 1 or `IdentityTransform` in mode 2; must expose ``apply``).
+        ``None`` raises ``ValueError``.
+    coefficients : array-like, shape (side, side), optional
+        Static-scene Fourier grid to filter (restricted to the retained band);
+        defaults to ``model.coefficients``.
+    k, tol, maxiter : optional
+        Refinement count and CG settings for the ``k + 1`` ridged solves
+        (default ``model.refine``, ``model.default_solve_tol = 1e-8``,
+        and the model's iteration budget).
+    return_convergence : bool, default False
+        If ``True``, return ``(bias, convergence)`` with the solve summary
+        from `solve.SolveRecords.summary_since`.
 
-    The route matches the workflow: the residual filter
-    (lam H_lam^{-1})^(k+1) f-hat, the closed form of (delta - Q H) f-hat
-    (Eq. "general-scene-mean"; ``SceneModel.residual_filter``), rendered by
-    B, restricted to the valid pixels and transformed by V -- the
-    ``difference_bias`` product -- then contracted with omega on the
-    delivered frame.  With the same ``tol`` and ``maxiter`` it equals the
-    workflow's ``bias_fitted_scene`` row to rounding.  ``transform`` is
-    required; a call without it raises ValueError.
-
-    model         the fit (SceneModel or JointSceneModel; the filter is
-                  that model's own delta - P).  A maps-only model
-                  (``build_scene_fit_operators``) holds no fitted scene: pass
-                  ``coefficients``.
-    science       ScienceExposure / DifferenceResult / ResponseOperator of
-                  the target epoch (its static response B renders the
-                  residual; its valid pixels are those of positive weight).
-    omega         the photometric weight on the DELIVERED difference (host
-                  (Nsamp,), the science exposure's pixel count).
-    transform     the adopted science-side transformation, REQUIRED: the
-                  frozen scene-independent whitening V-bullet
-                  (`WhiteningTransform`, mode 1) or the identity transform
-                  of mode 2 (`whitening.IdentityTransform`, V = I declared,
-                  the native difference being then the delivered one); any
-                  object whose ``apply`` maps a flat host vector of the
-                  science pixels to the delivered frame.
-    coefficients  the static scene to filter; default the model's own
-                  fitted coefficients f-hat.  A given grid must have the
-                  model's (side, side) shape; it is restricted to the
-                  retained band before use.
-    k             refinement count of the filter; default the model's.
-    tol, maxiter  CG settings of the (k + 1) ridged solves of the filter;
-                  ``tol`` defaults to ``model.default_solve_tol`` (1e-8),
-                  ``maxiter`` to the model's own budget.
-    return_convergence : False (default): return the bias alone.  True:
-                  return (bias, convergence), ``convergence`` the summary of
-                  the solves behind it (``solves``, ``iterations``,
-                  ``true_residual_max``, ``converged``, ``exact``;
-                  `solve.SolveRecords.summary_since`), so that a bias
-                  computed under ``SceneFitConfig.allow_unconverged=True``
-                  carries ``converged=False``.
-
-    Returns the bias as a FLUX (the units of omega^H image); divide by the
-    measured transient flux for the fraction.  Truth-free.
+    Returns
+    -------
+    bias : float
+        Flux bias in the units of ``omega^H image`` (or ``(bias, convergence)``
+        when ``return_convergence=True``).
 
     Paper
     -----

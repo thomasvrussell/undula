@@ -10,11 +10,10 @@ kappa_i(r) = e_r(u_i - r) / Omega_geo,i), so that pixel value = flux density
 x kernel (the note's Figure 5).  For an image in MJy/sr the amplitude is in MJy.  It
 does not depend on the shared-plane coordinate unit.
 
-Paper: Sec. 8.1 (sec:jwst-reduction), Eq. 158 (eq:jwst-response-units) writes
-this conversion with q_i = Omega_i / Omega_0 and F_nu = 1e6 Omega_0 a Jy;
-UNDULA uses the equivalent per-steradian form named there, so its amplitude
-equals Omega_0 a and flux_to_jy multiplies by 1e6 only; plane_unit_sr(tile)
-is Omega_0.
+Paper: Sec. 2.1 (sec:reference-pixel) and Sec. 8.1 (sec:jwst-reduction)
+apply this per-steradian unit conversion to calibrated MJy/sr exposures, so
+a fitted amplitude is directly in MJy and flux_to_jy multiplies by 1e6 only;
+plane_unit_sr(tile) records the shared-plane unit solid angle Omega_0.
 """
 
 from __future__ import annotations

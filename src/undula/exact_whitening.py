@@ -279,61 +279,46 @@ class WhitenedFrame:
 def whitened_frame(diff: DifferenceResult, tol=None, maxiter=2000,
                    covariance=SCENE_INDEPENDENT, m_max=64, frame_tol=1e-6,
                    check_every=4, allow_unconverged=False) -> WhitenedFrame:
-    r"""Exact scene-independent whitening of the difference on the FULL frame:
-    the paper's V D = C^{-1/2} D, evaluated matrix-free by Lanczos.
+    r"""Compute exact full-frame scene-independent whitening ``C^{-1/2} D`` via Lanczos.
 
-    The whitened image is the inverse square root applied to a SINGLE
-    vector, so no dense matrix is ever needed: a Lanczos recurrence
-    with the matrix-free C-action of `undula.photometry`
-    (reference-only member: C = Xi~ + B Q H Q B^H, Eq.
-    "practical-background-covariance"; joint-fit member: C_J with
-    its two cross terms, Eq. "joint-background-covariance") builds an
-    orthonormal Krylov basis Q_m and the tridiagonal T_m, and
-    x_m = ||d|| Q_m T_m^{-1/2} e_1 converges to C^{-1/2} d at a rate
-    set by kappa(C).  That kappa is bounded in principle -- for the
-    reference-only C, C >= Xi~ > 0 bounds the spectrum below by the
-    science background; for a joint member the two cross terms enter
-    with a minus sign and only C_J > 0 holds (the condition of Sec. 4.4;
-    companion note joint_positivity), its lower end being set by the
-    regularization; the ridge caps the propagated reference (and joint)
-    term above -- but the bound is weak in practice: at the Roman
-    configuration (the Roman demonstration) the measured kappa(C) is ~3e2 for a joint
-    member and ~5e3 for a reference-only one (module header), so the
-    Lanczos depth and the inner-solve
-    accuracy ~1/kappa this route demands are what make it a
-    CERTIFICATION baseline rather than a production path.
+    Deterministic, scene-blind certification baseline (Secs. 3.5, 4.4) for
+    the production local-stationary whitener of Sec. 5.5 (`undula.whitening`).
+    Runs a matrix-free Lanczos recurrence using `undula.photometry`'s
+    scene-independent covariance action (``C`` of Eq.
+    "practical-background-covariance" or ``C_J`` of Eq.
+    "joint-background-covariance") to form ``x_m = ||d|| Q_m T_m^{-1/2} e_1``.
+    Because the condition number ``kappa(C)`` can be ~3e2 (joint) to ~5e3
+    (reference-only) on Roman-scale tiles, inner solves must reach accuracy
+    ~``1 / kappa``, making this a validation benchmark rather than a
+    production route.
 
-    Deterministic and scene blind: no Monte Carlo draw, no
-    stationarity model, no interaction with the `undula.mc` ensemble
-    -- a deterministic frozen operator, with the solver tolerances playing
-    the same role as in every other solve of the exact machinery.  It is
-    the EXACT counterpart of the production route, which is instead the
-    local-stationary whitening of Sec. 5.5
-    (`undula.whitening.sample_window_kernels` + `delivered_difference`); this
-    function and `whitened_stamp` certify that construction, beside
-    the residual check of Sec. 6.2 (`whitening.whitening_residual`).
+    Parameters
+    ----------
+    diff : DifferenceResult
+        2-D native difference frame.
+    tol : float or None, optional
+        Inner CG tolerance for covariance actions (defaults to
+        ``diff.model.default_solve_tol = 1e-8``).
+    maxiter : int, default 2000
+        Inner CG iteration cap per covariance action (nested solution-map
+        solves receive at least the fit's ``SceneFitConfig.maxiter``).
+    covariance : {'scene-independent'}, default 'scene-independent'
+        Background covariance selector (deprecated spellings rejected).
+    m_max : int, default 64
+        Maximum Lanczos steps (guarded for positive definiteness).
+    frame_tol : float, default 1e-6
+        Stop when relative frame change between checkpoints falls below this.
+    check_every : int, default 4
+        Lanczos checkpoint interval for testing ``frame_tol``.
+    allow_unconverged : bool, default False
+        If ``False``, raises `solve.ConvergenceError` (carrying the last
+        iterate as ``.frame``) when ``m_max`` is hit before convergence; if
+        ``True``, returns that iterate with ``converged=False`` and a warning.
 
-    tol, maxiter : inner CG controls of the C-action (as in
-                 `undula.photometry`); ``tol=None`` uses the model's
-                 ``default_solve_tol`` (1e-8).
-    covariance   : 'scene-independent' (C, or C_J for a joint member;
-                 no deprecated spelling is accepted).
-    m_max        : Lanczos iteration cap.  The needed depth is set by
-                 the measured kappa (returned with the frame); the
-                 inner solves must reach relative accuracy ~1/kappa,
-                 which the positive-definiteness guard enforces.
-    frame_tol    : stop when the whitened frame's relative change
-                 between checkpoints falls below this.
-    check_every  : checkpoint spacing (iterations) for the stopping
-                 test.
-    allow_unconverged : False (default): a recurrence that reaches
-                 ``m_max`` before the frame's change falls below
-                 ``frame_tol`` raises `solve.ConvergenceError`, as every
-                 unconverged solve of the package does; the error carries
-                 the last iterate as ``.frame``.  True: that iterate is
-                 returned with ``converged=False`` and a logged WARNING.
-
-    Returns a `WhitenedFrame`.
+    Returns
+    -------
+    WhitenedFrame
+        Exact whitened frame, estimated ``kappa(C)``, and convergence metadata.
 
     Paper
     -----

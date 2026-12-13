@@ -60,13 +60,9 @@ __all__ = ["FinufftNufft2D", "GriddingNufft2D", "make_nufft", "type1_sum",
 #: (sigma = 2, m = 20) is about 1e-8 relative.
 GRIDDING_ACCURACY = 1e-8
 
-#: The cuFINUFFT sub-batch cap of a batched GPU transform, or None for
-#: the adaptive rule `FinufftNufft2D.max_trans` derives: a plan's
-#: internal fine-grid buffer and its cuFFT workspace scale with the
-#: sub-batch, and at production tile sizes the plans of many exposures
-#: can exhaust device memory (at L=512, larger caps risk out-of-memory
-#: errors at upsampfac=2 while upsampfac=1.25 allows larger sub-batches).
-#: ``UNDULA_GPU_MAX_TRANS`` fixes the cap; the CPU path is unaffected.
+#: Override the adaptive cuFINUFFT sub-batch cap. Native workspaces grow
+#: with the number of simultaneous transforms on every exposure.
+#: The CPU plans do not use this cap.
 GPU_MAX_TRANS = (None if os.environ.get("UNDULA_GPU_MAX_TRANS") in (None, "")
                  else int(os.environ["UNDULA_GPU_MAX_TRANS"]))
 
@@ -364,12 +360,14 @@ class _OwnedGpuPlan:
             with self._device, self._scope():
                 self._plan.setpts(*points)
 
-    def execute(self, values):
+    def execute(self, values, out=None):
         with self._resources["lock"]:
             if self._plan is None:
                 raise RuntimeError("GPU plan is closed")
             with self._device, self._scope():
-                return self._plan.execute(values)
+                if out is None:
+                    return self._plan.execute(values)
+                return self._plan.execute(values, out=out)
 
     def close(self):
         """Release the native plan before its stream, at most once."""
@@ -428,14 +426,16 @@ class FinufftNufft2D:
         c2 = np.ascontiguousarray(th[:, 0], dtype=real)
         self._eps, self._nthreads = float(eps), int(nthreads)
         self._upsampfac = upsampfac
-        # the effective GPU sub-batch cap (GPU_MAX_TRANS wins; else a
-        # 2**28-byte budget of fine grid per plan): e.g. 2 at side 1281
-        # with upsampfac 2, 6 with upsampfac 1.25, and 8 at L=192.
+        # Allow 384 MiB of fine grid per plan, reserving space at twofold
+        # upsampling even for a smaller factor. At sides 1281 and 1433 this
+        # fits all three real pairs of a rank-five response in one call.
         up = 2.0 if upsampfac is None else float(upsampfac)
-        nf2 = int(up * self.side + 1) ** 2
+        fine = int(max(2.0, up) * self.side + 1)
+        capacity = (384 << 20) // (self.dtype.itemsize * fine**2)
         self.max_trans = (int(GPU_MAX_TRANS) if GPU_MAX_TRANS is not None
-                          else max(2, min(8, (1 << 28)
-                                        // (self.dtype.itemsize * nf2))))
+                          else max(2, min(8, capacity)))
+        if self.xp is not np and self.max_trans < 1:
+            raise ValueError("UNDULA_GPU_MAX_TRANS must be positive")
         self._plan_kw = ({} if upsampfac is None
                          else {"upsampfac": float(upsampfac)})
         # extra cuFINUFFT plan options (gpu_method, gpu_sort,
@@ -461,27 +461,65 @@ class FinufftNufft2D:
                 self._gpu_opts[name] = value
         self._pts = (c1, c2)
         self._many = {}                 # n_trans -> (type-2 plan, type-1 plan)
+        self._plan_lock = threading.RLock()
+        self._sm_demoted = False
+        self._single = None
+        # Keep missing-backend errors at construction. Explicit native GPU
+        # options are validated by the library here as well.
+        if self.xp is np:
+            import finufft  # noqa: F401
+        else:
+            import cufinufft  # noqa: F401
+
+            if plan_opts:
+                self._single = self._make_plans(1)
+
+    def _single_plans(self):
+        """Create the singleton pair only for a scalar action or a one-row tail."""
+        with self._plan_lock:
+            if self._single is None:
+                self._check_device()
+                self._single = self._make_plans(1)
+            return self._single
+
+    @property
+    def _p2(self):
+        return self._single_plans()[0]
+
+    @property
+    def _p1(self):
+        return self._single_plans()[1]
+
+    def _make_plans(self, count):
+        """Bind one plan of each sign to the same points, device and stream."""
         shape = (self.side, self.side)
+        options = dict(n_trans=count) if count > 1 else {}
         if self.xp is np:
             import finufft
 
-            # nthreads=1 by default: the per-iteration transforms are
-            # small, and OMP fan-out across a busy many-core node costs
-            # far more than it buys (measured 25x on tile-sized plans)
-            self._p2 = finufft.Plan(2, shape, eps=eps, isign=+1,
-                                    dtype=dtype, nthreads=nthreads,
-                                    **self._plan_kw)
-            self._p1 = finufft.Plan(1, shape, eps=eps, isign=-1,
-                                    dtype=dtype, nthreads=nthreads,
-                                    **self._plan_kw)
-            self._p2.setpts(c1, c2)
-            self._p1.setpts(c1, c2)
+            options.update(dtype=str(self.dtype), eps=self._eps,
+                           nthreads=self._nthreads, **self._plan_kw)
+            p2 = finufft.Plan(2, shape, isign=+1, **options)
+            p1 = finufft.Plan(1, shape, isign=-1, **options)
+            points = self._pts
         else:
-            d1, d2 = self.xp.asarray(c1), self.xp.asarray(c2)
-            self._sm_demoted = False
-            self._p2, self._p1 = self._gpu_plan_pair(shape)
-            self._p2.setpts(d1, d2)
-            self._p1.setpts(d1, d2)
+            if count > 1 and "gpu_maxbatchsize" not in self._gpu_opts:
+                # Allow at most 1 GiB of internal spreading workspace.
+                up = self._plan_kw.get("upsampfac", 2.0)
+                size = self.dtype.itemsize * int(up * self.side + 1)**2
+                options["gpu_maxbatchsize"] = max(1, min(count, self.max_trans, (1 << 30) // size))
+            p2, p1 = self._gpu_plan_pair(shape, **options)
+            points = tuple(self.xp.asarray(axis) for axis in self._pts)
+        p2.setpts(*points)
+        p1.setpts(*points)
+        return p2, p1
+
+    def _execute(self, plan, data):
+        """A CPU plan owns mutable work arrays. GPU launches have their own lock."""
+        if self.xp is np:
+            with self._plan_lock:
+                return plan.execute(data)
+        return plan.execute(data)
 
     def _gpu_plan_pair(self, shape, **extra):
         """One (type-2, type-1) cuFINUFFT plan pair, defaulting to the
@@ -559,9 +597,8 @@ class FinufftNufft2D:
                        Eq. 112 (eq:static-forward-nufft-action), Eq. 114 (eq:science-render-nufft)
         """
         self._check_device(coeff)
-        return self._p2.execute(
-            self.xp.ascontiguousarray(coeff).astype(self.dtype, copy=False)
-        )
+        data = self.xp.ascontiguousarray(coeff, dtype=self.dtype)
+        return self._execute(self._p2, data)
 
     def type1(self, vals):
         r"""Adjoint: point values -> mode grid (side, side).
@@ -576,9 +613,8 @@ class FinufftNufft2D:
                        Eq. 115 (eq:science-adjoint-nufft-action)
         """
         self._check_device(vals)
-        return self._p1.execute(
-            self.xp.ascontiguousarray(vals).astype(self.dtype, copy=False)
-        )
+        data = self.xp.ascontiguousarray(vals, dtype=self.dtype)
+        return self._execute(self._p1, data)
 
     # -- batched interface (n_trans plans, cached per batch size) ---------
     def _many_plans(self, M: int):
@@ -594,48 +630,31 @@ class FinufftNufft2D:
         (no looped-transform fallback).  n_trans = 1 reuses the
         single-vector plans (None)."""
         self._check_device()
-        hit = self._many.get(M, False)
-        if hit is not False:
-            return hit
         if M == 1:
-            # n_trans = 1 gains nothing over the cached single plans and
-            # would double every plan's fine-grid/workspace footprint;
-            # loop (i.e. reuse the single plans) instead
-            self._many[1] = None
             return None
-        shape = (self.side, self.side)
-        try:
-            dt = str(self.dtype)
-            if self.xp is np:
-                import finufft
+        with self._plan_lock:
+            if M not in self._many:
+                try:
+                    self._many[M] = self._make_plans(M)
+                except (RuntimeError, MemoryError) as err:
+                    raise RuntimeError(f"batched NUFFT plan (n_trans={M}) could not be "
+                                       f"created ({err}); no looped fallback") from err
+            return self._many[M]
 
-                p2 = finufft.Plan(2, shape, n_trans=M, eps=self._eps,
-                                  isign=+1, dtype=dt,
-                                  nthreads=self._nthreads, **self._plan_kw)
-                p1 = finufft.Plan(1, shape, n_trans=M, eps=self._eps,
-                                  isign=-1, dtype=dt,
-                                  nthreads=self._nthreads, **self._plan_kw)
-                p2.setpts(*self._pts)
-                p1.setpts(*self._pts)
+    def _chunks_into(self, data, out, index):
+        """Write consecutive cuFINUFFT sub-batches straight into their result slices."""
+        self._check_device(data)
+        self._check_device(out)
+        for start in range(0, len(data), self.max_trans):
+            rows = slice(start, start + self.max_trans)
+            block = self.xp.ascontiguousarray(data[rows], dtype=self.dtype)
+            target = out[rows]
+            plans = self._many_plans(len(block))
+            if plans is None:
+                self._single_plans()[index].execute(block[0], out=target[0])
             else:
-                d1 = self.xp.asarray(self._pts[0])
-                d2 = self.xp.asarray(self._pts[1])
-                # budget ~1 GiB for the plan's internal fine-grid buffer
-                # (upsampled ~upsampfac*side per axis), further capped at
-                # self.max_trans rows per sub-batch; cuFFT's workspace
-                # scales with the same sub-batch
-                up = 2.0 if self._upsampfac is None else self._upsampfac
-                nf2 = int(up * self.side + 1) ** 2
-                sub = max(1, min(M, 2 ** 30 // (self.dtype.itemsize * nf2)))
-                p2, p1 = self._gpu_plan_pair(shape, n_trans=M,
-                                             gpu_maxbatchsize=min(sub, self.max_trans))
-                p2.setpts(d1, d2)
-                p1.setpts(d1, d2)
-        except (RuntimeError, MemoryError) as err:
-            raise RuntimeError(f"batched NUFFT plan (n_trans={M}) could not be "
-                               f"created ({err}); no looped fallback") from err
-        self._many[M] = (p2, p1)
-        return p2, p1
+                plans[index].execute(block, out=target)
+        return out
 
     def type2_many(self, coeffs):
         r"""(M, side, side) mode grids ``coeffs`` -> (M, Ns) point values.
@@ -648,18 +667,13 @@ class FinufftNufft2D:
         """
         self._check_device(coeffs)
         if self.xp is not np and coeffs.shape[0] > self.max_trans:
-            # chunks of at most self.max_trans rows keep every plan's
-            # fine-grid buffer small; a 1-row remainder loops the single
-            # plans (_many_plans returns None for n_trans = 1)
-            return self.xp.concatenate(
-                [self.type2_many(coeffs[s:s + self.max_trans])
-                 for s in range(0, coeffs.shape[0], self.max_trans)],
-                axis=0)
+            out = self.xp.empty((len(coeffs), self.npoints), dtype=self.dtype)
+            return self._chunks_into(coeffs, out, 0)
         plans = self._many_plans(coeffs.shape[0])
         if plans is None:
             return self.xp.stack([self.type2(c) for c in coeffs])
-        out = plans[0].execute(
-            self.xp.ascontiguousarray(coeffs).astype(self.dtype, copy=False))
+        data = self.xp.ascontiguousarray(coeffs, dtype=self.dtype)
+        out = self._execute(plans[0], data)
         return out.reshape(coeffs.shape[0], self.npoints)
 
     def type1_many(self, vals):
@@ -674,16 +688,13 @@ class FinufftNufft2D:
         """
         self._check_device(vals)
         if self.xp is not np and vals.shape[0] > self.max_trans:
-            # the GPU sub-batch cap, as in type2_many
-            return self.xp.concatenate(
-                [self.type1_many(vals[s:s + self.max_trans])
-                 for s in range(0, vals.shape[0], self.max_trans)],
-                axis=0)
+            out = self.xp.empty((len(vals), self.side, self.side), dtype=self.dtype)
+            return self._chunks_into(vals, out, 1)
         plans = self._many_plans(vals.shape[0])
         if plans is None:
             return self.xp.stack([self.type1(v) for v in vals])
-        out = plans[1].execute(
-            self.xp.ascontiguousarray(vals).astype(self.dtype, copy=False))
+        data = self.xp.ascontiguousarray(vals, dtype=self.dtype)
+        out = self._execute(plans[1], data)
         return out.reshape(vals.shape[0], self.side, self.side)
 
 
@@ -727,6 +738,36 @@ def make_nufft(L, kmax, points, xp=None, backend="auto", eps=1e-9,
                               "fallback is taken: install finufft (CPU) / cufinufft "
                               "(GPU), or request backend='gridding' explicitly") from err
     return GriddingNufft2D(L, kmax, points, sigma=sigma, m=m, xp=xp)
+
+
+def _node_angles(points, period):
+    """Two contiguous coordinate vectors, with the original rounding at the cut."""
+    angles = np.empty((2, len(points)))
+    np.multiply(2 * np.pi, points.T, out=angles)
+    angles /= float(period)
+    angles += np.pi
+    if angles.size and not (angles.min() >= 0 and angles.max() < 2 * np.pi):
+        angles %= 2 * np.pi
+    angles -= np.pi
+    return angles
+
+
+def _selected_host_modes(worker, period, kmax, points, weights, eps, indices):
+    """One FINUFFT plan and output grid per thread of this transport build."""
+    if len(points) == 0:
+        return np.zeros(len(indices), dtype=np.complex128)
+    if not hasattr(worker, "plan"):
+        import finufft
+
+        shape = (2 * kmax + 1,) * 2
+        plan = finufft.Plan(1, shape, eps=eps, isign=+1, nthreads=1)
+        worker.grid = np.empty(shape, complex)
+        worker.plan = plan
+    x, y = _node_angles(points, period)
+    worker.plan.setpts(y, x)
+    worker.plan.execute(np.ascontiguousarray(weights, dtype=np.complex128), out=worker.grid)
+    # Integer indexing copies these samples before the next node reuses the grid.
+    return worker.grid.ravel()[indices]
 
 
 def _type1_output(F, accuracy, indices, info):
@@ -790,8 +831,7 @@ def type1_sum(L, kmax, points, strengths, *, isign=+1, eps=1e-12,
         if (mode_indices.ndim != 1 or mode_indices.dtype.kind not in "iu"
                 or np.any(mode_indices < 0) or np.any(mode_indices >= side * side)):
             raise ValueError("mode_indices must be a vector of valid flattened mode indices")
-    th = 2 * np.pi * pts / float(L)
-    th = (th + np.pi) % (2 * np.pi) - np.pi                  # exact wrap
+    th = _node_angles(pts, L).T
     if (backend in ("auto", "finufft") and device != "cpu"
             and (device == "gpu" or _type1_gpu_ready())):
         try:

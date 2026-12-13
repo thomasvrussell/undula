@@ -130,60 +130,54 @@ def wcs_geometry(exposure_wcs, tile: TileDefinition, shape,
                  margin: float = 0.0, *, fitted: bool = True,
                  origin=(0.0, 0.0), wcs_position_type: str | None = None,
                  wcs_offset_vector=None):
-    r"""Place one exposure's pixels on the tile's shared plane.
+    r"""Map an exposure's pixel centers onto the tile's shared tangent plane.
 
-    exposure_wcs : the exposure's astropy WCS (full distortion).
-    shape        : (ny, nx) of the exposure's pixel array.
-    origin       : detector coordinates of that array's pixel (0, 0): the
-                   geometry's ``detector_positions`` are pixel + origin,
-                   in the frame of the exposure's ePSF grid (a subarray
-                   cut from a detector passes its corner).  Default 0.
-    wcs_position_type : REQUIRED, the WCS position type (what detector
-                   position the WCS uses for a star):
-                   "gaussian-window-centroid" or "first-moment-centroid"
-                   for a WCS fitted to centroids of stars, "chief-ray" for
-                   a WCS that uses the reference chief-ray landing point (a
-                   simulation; or a WCS fitted by PSF fitting with an STPSF
-                   model).  No default: only whoever made the WCS can
-                   declare it.  Removed spellings are refused.
-    wcs_offset_vector : the exposure's WCS offset vector c, for a centroid
-                   type (`undula.io.level2.reference_chief_ray_geometry`
-                   measures it).  The geometry is then built on the
-                   reference chief-ray projection S = W o H and its type
-                   reads "chief-ray".
-    margin       : plane border in plane units, POSITIVE OUTWARD: the kept
-                   box is [-margin, L + margin).  A NEGATIVE margin
-                   SHRINKS the box away from the periodic seam; the default
-                   0 places the box up to the seam.
-    fitted       : True (default) = these pixels enter a fit, so only
-                   ``margin <= 0`` is allowed: a positive margin would keep
-                   pixels beyond the tile, which the periodic model wraps.
-                   Pass False ONLY for a placement whose own edge is not a
-                   fit boundary -- the delivered science cutout, whose tile
-                   coverage the caller checks instead. Rectangular reporting
-                   uses ``wcs_rectangle_geometry`` and masks outside-tile cells.
+    Parameters
+    ----------
+    exposure_wcs : astropy.wcs.WCS
+        Exposure WCS including full distortion.
+    tile : TileDefinition
+        Shared tangent plane and tile side ``L``.
+    shape : tuple of int
+        ``(ny, nx)`` shape of the exposure pixel array.
+    margin : float, default 0.0
+        Outward plane border defining the kept pixel-center box
+        ``(-margin - 0.5, L + margin - 0.5)^2`` (strict inequalities on both
+        axes; negative shrinks inward from the periodic seam, 0 reaches the
+        nominal tile boundary).
+    fitted : bool, default True
+        When ``True``, requires ``margin <= 0`` so periodic wrapping does not
+        alias pixels outside ``(-0.5, L - 0.5)^2``. Pass ``False`` only for
+        non-fitted cutouts (rectangular reporting uses
+        ``wcs_rectangle_geometry`` and masks outside-tile cells).
+    origin : tuple of float, default (0.0, 0.0)
+        Detector coordinates of array pixel ``(0, 0)``, added to form
+        ``detector_positions`` in the exposure's ePSF-grid frame.
+    wcs_position_type : {'gaussian-window-centroid', 'first-moment-centroid', 'chief-ray'}
+        Required (no default); declares what detector coordinate the WCS maps
+        to the sky.
+    wcs_offset_vector : WCSOffsetVector or None, optional
+        WCS offset vector ``c`` for a centroid type (measured by
+        `undula.io.level2.reference_chief_ray_geometry`), composing
+        ``S = W o H`` so the resulting geometry has type ``'chief-ray'``.
 
-    The periodic tile seam receives no special treatment (no gutter and no
-    weight taper): every fitted pixel keeps its full weight up to the seam.
-    Known limitation: a sky that differs across opposite tile edges asks the
-    periodic model for a step between two samples the model treats as
-    adjacent; the least-squares compromise rings into the interior as
-    ~1/distance, so a static residual can appear away from the seam.
+    Returns
+    -------
+    geometry : ExposureGeometry
+        Geometry for exposure pixels whose centers satisfy
+        ``-margin - 0.5 < x, y < L + margin - 0.5``, carrying exact
+        ``Gamma = plane^{-1} o exposure_wcs`` (Eq. "detector-to-shared"),
+        detector positions, and the tile-center Jacobian diagnostic.
+    index : ndarray
+        Flat indices of the kept pixels in the exposure array for extracting
+        matching image, variance, and mask slices.
 
-    REPORTING is a separate condition with a separate number: the
-    valid delivered pixels must lie on the tile. A native rectangle retains
-    its configured size and masks outside-tile cells. This reporting mask
-    is not a seam taper or a guarantee against periodic-boundary artifacts.
-
-    Returns ``(geometry, index)``: an ExposureGeometry whose positions
-    are the plane coordinates of every exposure pixel landing inside
-    the tile box [-margin, L + margin)^2 (with their detector positions
-    and the exact mapping Gamma = plane^{-1} o exposure WCS, Eq.
-    "detector-to-shared"), and the flat indices of those pixels in the
-    exposure array (use them to extract image, variance, and mask values
-    in matching order).  The Jacobian stored with the geometry is the
-    finite-difference Jacobian at the tile centre, kept as a
-    diagnostic (and as the exact linear part when the map is affine).
+    Notes
+    -----
+    No seam gutter or edge weight taper is applied: fitted pixels keep full
+    weight up to the periodic boundary, so sky discontinuities across opposite
+    tile edges can ring inward as ``~1 / distance``; reporting masks keep valid
+    delivered pixels on-tile without tapering the seam.
 
     Paper
     -----

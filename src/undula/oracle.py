@@ -1,79 +1,45 @@
-"""Dense oracles: the paper's constructions on explicit matrices
-(tests and small-tile validation only; never used in production).
+"""Dense small-tile reference oracles for testing and validation only.
 
-`DenseOracle` builds the response matrices of the paper row by row --
-A[i, alpha] = W_i(nu_alpha) e^{+2 pi i nu_alpha . x_i} over the FULL
-(side, side) mode grid (out-of-band columns zero) -- and evaluates the
-REFERENCE-ONLY construction by dense linear algebra; `DenseJointOracle`
-does the same for the JOINT construction.  The matrix-free pipeline must
-agree with them at matched ridge and refinement: that is the package's
-core correctness guarantee.  Cost is (side^2)^3, so small tiles only.
+`DenseOracle` (reference-only) and `DenseJointOracle` (joint) materialize the
+explicit response matrices ``A[i, alpha] = W_i(nu_alpha) e^{+2 pi i nu_alpha . x_i}``
+over the full ``(side, side)`` grid (out-of-band columns zero; masked pixels
+remain zero rows/columns) to verify the matrix-free pipeline at matched ridge
+and refinement. Complexity is ``O(side^6)``, so this module is restricted to
+small validation tiles.
 
-The following list pairs each construction with its equation in the paper.
+Implemented Reference Quantities
+--------------------------------
+- **Response rows** (Eqs. "row", "static-centered-transfer",
+  "science-centered-transfer"): direct quadrature of Eqs. "kernel-transport"
+  and "scene-transport" over each transfer's ``epsf_samples(u_i)`` through
+  ``mapping.forward`` with ``j = |det D Gamma|`` and ``Omega_geo(u_i)``
+  (independent of NUFFT, SVD, and bilinear interpolation). Affine geometries
+  without distinct solid angles keep ``func(nu @ J)``; non-affine geometries
+  reject func-only transfers and ``method='affine'``.
+- **Fits**: ``H``, ``rho`` (Eqs. "gls-normal-equation", "joint-normal-objects"),
+  literal ``k``-round recursion ``f_rounds`` (Eqs. "static-refinement",
+  "joint-refinement"), closed form ``Q_{lam,k}`` (Eqs.
+  "regularized-reconstruction", "joint-solution-map"), and exact
+  Moore-Penrose ``H^+`` at ``ridge=0`` (Eqs. "scene-estimator",
+  "joint-scene-solution").
+- **Triplet & joint operators**: adopted triplet ``T`` with analytic dipoles
+  (Eqs. "joint-tangent-columns", "scenespace"), weighting operator ``M`` and
+  Gram matrix (Eq. "joint-deflated-precision"), and profiled amplitudes
+  (Eq. "joint-inner-minimum").
+- **Covariances**: ``component='physical'`` (default; Eq.
+  "physical-noise-covariances", falling back to ``noise`` when absent) and
+  ``component='scene-independent'`` (Eq. "practical-input-covariance-components")
+  for ``Pi``, ``Upsilon_J``, ``Delta|_I``, and ``script-C`` (Eqs.
+  "scene-covariance", "joint-scene-covariance", "joint-cross-covariance",
+  "cd", "joint-cd", "practical-background-covariance",
+  "joint-background-covariance").
+- **Photometry**: optimal weights and variances at physical ``Delta``
+  (Eqs. "flux-weight", "joint-flux-weight", "flux-variance",
+  "joint-flux-variance"), ``scene_independent_weight`` at ``script-C``
+  (App. B (app:optimal-photometry) Eq. "om-optimal-weight"), and science-only
+  baselines (Eqs. "ideal-reference-weight", "ideal-reference-snr").
 
-* Response rows (Eq. "row", factorized as Eq. "static-centered-transfer"
-  / "science-centered-transfer").  The centered transfer function W is evaluated
-  EXACTLY: a transfer that carries a real-space ePSF is
-  transported by BRUTE-FORCE quadrature of Eq. "kernel-transport" with
-  the change of variables of Eq. "scene-transport",
-
-      W_i(nu) = sum_k P_{u_k}(delta_k) h^2 j(u_k) / Omega_geo(u_i)
-                exp(2 pi i nu . (Gamma(u_k) - Gamma(u_i))),
-
-  u_k = u_i - delta_k, over the transfer's own ``epsf_samples(u_i)``
-  (deltas, values, cell area h^2) mapped through the geometry's exact map
-  Gamma (``mapping.forward``), j = |det D Gamma|, Omega_geo the receiving
-  pixel's geometric solid angle (``geometry.geometric_solid_angle``; j(u_i)
-  on a geometry without declared solid angles) for
-  surface-brightness images, the only kind UNDULA takes -- one direct sum per pixel,
-  independent of the NUFFT, the SVD compression and the bilinear
-  coefficient field of the operator.  On an affine geometry without
-  declared solid angles this is P(J^T nu), and the oracle keeps the
-  analytic rows func(nu @ J) there for func-based transfers (exact for
-  affine maps).  A func-only transfer on a non-affine geometry raises,
-  and so does an explicit ``method="affine"`` there: no tile-centre
-  Jacobian is ever used.
-* The fit: H, rho (Eq. "gls-normal-equation"; joint Eq.
-  "joint-normal-objects"), the exact k-round estimator of Eq.
-  "static-refinement" (joint Eq. "joint-refinement") by its literal
-  recursion (``f_rounds``), its closed form Q_{lam,k} of
-  Eq. "regularized-reconstruction" (Eq. "joint-solution-map"), and at
-  ridge 0 the exact choice Q_+ = H^+ of Eq. "scene-estimator" (Eq.
-  "joint-scene-solution") by numpy's Moore-Penrose pseudoinverse.
-* The adopted template triplet T of Eq. "joint-tangent-columns" with the
-  ANALYTIC dipoles partial_i vartheta = -2 pi i nu_i vartheta (Eq.
-  "scenespace"); the weighting operator script-M and Gram matrix
-  calligraphic-G of Eq. "joint-deflated-precision" with the full triplet;
-  the profiled amplitudes of Eq. "joint-inner-minimum".
-  The triplet is the template set of EVERY method, as in the package
-  and its dense independent calibration checks.
-* Covariances for BOTH components (``component=``): "physical" (the
-  default; Sigma, Xi of Eq. "physical-noise-covariances", read from each
-  image's ``physical_noise`` and falling back to its ``noise`` when it has
-  none, recorded in ``image_components``) and "scene-independent"
-  (Sigma~, Xi~ of Eq. "practical-input-covariance-components"): Pi (Eq.
-  "scene-covariance"; joint Eq. "joint-scene-covariance"), Upsilon_J (Eq.
-  "joint-cross-covariance"), the difference covariance Delta at V = I (Eq.
-  "cd"; joint Eq. "joint-cd", both cross terms); at the scene-independent
-  pair Delta is script-C of Eq. "practical-background-covariance" (joint
-  Eq. "joint-background-covariance").
-* Photometry: the flux weight of Eq. "flux-weight" (joint
-  Eq. "joint-flux-weight") with the PHYSICAL Delta, omega = Z
-  (script-G^{-1})^{c1}, Z = Delta^+ T, script-G = T^H Z, its variance
-  omega^H Delta omega = (script-G^{-1})^{11} (Eqs. "flux-variance" /
-  "joint-flux-variance"); the weight at the scene-independent covariance
-  (the same prescription with script-C, App. B (app:optimal-photometry) Eq. "om-optimal-weight" at
-  the scene-independent pair) only under its own name,
-  ``scene_independent_weight``; the zeta baseline of Eqs.
-  "ideal-reference-weight" / "ideal-reference-snr" at Theta = Xi (V = I)
-  of the same component.
-
-Masked pixels stay as zero rows/columns (zero weight, zero variance);
-covariance statements are read on the valid pixels.
-
-`gaussian_transfer` / `gaussian_kernel` give the round-Gaussian ePSF used
-throughout the tests and examples (detector-frequency transfer and its
-real-space density).
+Also provides `gaussian_transfer` and `gaussian_kernel` for synthetic tests.
 """
 from __future__ import annotations
 

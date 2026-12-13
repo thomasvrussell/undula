@@ -1,117 +1,54 @@
-"""Monte Carlo noise propagation: the noise-realization ensemble of
-paper Sec. 5.7.
+"""Monte Carlo noise propagation (Sec. 5.7) and joint leverage score (Sec. 6.1).
 
-The construction is a FIXED LINEAR map from the input images to the
-difference and the flux (the static-scene fit of Sec. 5.3, the native
-difference of Sec. 5.4, the adopted whitening of Sec. 5.5 and the
-photometric weight of Sec. 5.6, all frozen before any draw), so noise
-propagation is the data prescription applied to noise: draw
-independent zero-mean reference and science noise, eps^(s) with
-covariance Sigma and eta_b^(s) with covariance Xi_b for every science
-exposure (Eq. "physical-noise-covariances"), and substitute them for
-the data throughout (Sec. 5.7):
+Because the entire pipeline (fit, native difference, whitening, and fixed
+photometric weight) is a frozen linear map of the input images, propagating
+independent zero-mean reference noise ``eps^(s)`` and science noise ``eta^(s)``
+through the same map (Eqs. "physical-noise-covariances",
+"generic-regularized-fit", "matfree-rhs"):
 
-    reference-only:  e^(s) = Q_{lam,k} sum_a A_a^H Sigma~^{-1} eps_a^(s),
-    joint:           e^(s) = Q_{J,lam,k} [ sum_a A_a^H Sigma~^{-1} eps_a^(s)
-                         + sum_{script-b} B_{script-b}^H M_{script-b} eta_{script-b}^(s) ],
-    either:          d_b^(s) = eta_b^(s) - B_b e^(s),  F_b^(s) = omega_b^H d_b^(s),
+    reference-only: e^(s) = Q_{lam,k} sum_a A_a^H Sigma~^{-1} eps_a^(s)
+    joint:          e^(s) = Q_{J,lam,k} [ sum_a A_a^H Sigma~^{-1} eps_a^(s)
+                              + sum_{script-b} B_{script-b}^H M_{script-b} eta_{script-b}^(s) ]
+    either:         d_b^(s) = eta_b^(s) - B_b e^(s),   F_b^(s) = omega_b^H d_b^(s)
 
-with script-b (the paper's family label) running over every fitted
-science exposure and b the one differenced: e^(s) is Eq.
-"generic-regularized-fit" with the right-hand side of Eq. "matfree-rhs"
-evaluated on the noise (construction label oslash: omitted for the
-reference-only construction, J for the joint one).
+reproduces the exact fit covariance ``Pi`` (Eqs. "scene-covariance",
+"joint-scene-covariance") and joint cross terms (Eq. "joint-cd") in
+expectation. Uncentered second moments of complete draws are unbiased and
+positive semidefinite for any ``N_MC``, with relative variance rms
+``sqrt(2 / N_MC)``. Complete draws are pushed through both constructions
+uniformly (matching Sec. 5.7, without an analytic science-noise shortcut).
 
-Cov(e) is then the fit covariance Pi (paper Eqs. "scene-covariance" /
-"joint-scene-covariance") EXACTLY in expectation, with no stationarity
-or surrogate approximation, for any (lam, k) and both constructions;
-the joint cross terms of Eq. "joint-cd" appear automatically because
-each eta_b is shared between the fit and its own difference -- Sec.
-5.7: "each science-noise realization is used in both the static-scene
-fit and the corresponding difference".  Every product -- the variance
-map and the covariance of a selected region (the two products Sec. 5.7
-names), the flux variance with photometric weights held fixed and the
-cross-epoch (light-curve) flux covariance of Eqs. "crossepoch" /
-"joint-crossepoch" (the two extensions of its footnote) -- is the
-plain uncentered sample moment of the COMPLETE difference draws:
-unbiased for any N_MC because the draws have zero mean, positive
-semidefinite by construction, and of one form for the two
-constructions.  A sampled variance has relative rms sqrt(2/N_MC), the
-error bar half of that.  The flux variance so sampled is an
-independent check of the direct calculation of Eq.
-"computable-flux-variance"; the closed form of the cross-epoch
-covariance (companion note light_curve_covariance) is not implemented.
+Variance Maps and Convergence
+-----------------------------
+By default (``component='physical'``), noise is drawn from each exposure's
+diagonal ``physical_noise`` (masked pixels carry zero noise); any exposure
+lacking one falls back to its scene-independent ``noise`` (Eq.
+"practical-input-covariance-components") with one logged warning.
+``component='scene-independent'`` draws from ``noise`` silently, and
+``NoiseEnsemble.component`` / ``image_components`` / ``product_component``
+record provenance.
 
-Sec. 5.7 draws the noise from the physical covariances of Eq.
-"physical-noise-covariances", in the diagonal specialization Section 5
-states for the implementation (masked pixels carry zero weight, hence
-zero noise).  Each image carries its own physical variance map,
-``physical_noise`` of its `ReferenceExposure` / `ScienceExposure`, and
-the ensemble reads it from
-there: no variance argument is needed.  When no physical map is given
-for an image, its noise is drawn from the scene-independent variance
-recorded on that image when it was built (its ``noise``: Sigma~ or Xi~,
-Eq. "practical-input-covariance-components"), which the model already
-holds, so nothing needs to be passed for that case; because this module
-is designed for the physical variance of the delivered difference
-image, such a fallback announces itself with one logged warning naming
-the images.  ``component="scene-independent"`` draws every image from its
-``noise`` on purpose, silently.  ``NoiseEnsemble.component`` records
-'physical', 'scene-independent' or 'mixed', and ``image_components`` the
-per-image record.  The solution map keeps its scene-blind weighting
-either way.
+Draws are solved in lockstep multi-RHS batches (identical ensemble for any
+batch size) at default ``tol=1e-3``, checked on the true residual (raising
+`solve.ConvergenceError` unless ``SceneFitConfig.allow_unconverged=True``),
+and drawn once per fit for reuse across all epochs and products.
 
-The reference-only construction would admit a cheaper variant: its
-science noise never enters the fit, so the science term could be added
-ANALYTICALLY -- Theta = V Xi V^H on the products, with only the
-propagated reference term -B e^(s) sampled -- which removes the science
-share from the sampling error at no extra solve.  It is deliberately
-NOT implemented: paper Sec. 5.7 pushes complete draws through the same
-prescription as the data for either construction, and this module
-follows the paper rather than keep a second branch.
+Main Products
+-------------
+- `NoiseEnsemble` / `draw_ensemble` : Shared ensemble producing
+  `variance_map`, `covariance_disk`, `flux_variance` (cross-check of
+  Eq. "computable-flux-variance"), and `flux_light_curve_covariance`
+  (cross-epoch covariance of Eqs. "crossepoch", "joint-crossepoch"). Under a
+  transform ``V``, flux products contract ``V d^(s)`` directly with delivered
+  weights.
+- `noise_absorption` : Joint leverage score ``script-L_b`` (Sec. 6.1,
+  Eq. "mc-leverage").
 
-Each draw costs one fit-type solve at LOOSE tolerance (``tol`` = 1e-3 by
-default), and that tolerance must be REACHED: every draw solve is judged
-by its true residual and raises `solve.ConvergenceError` when it misses
-it, unless ``SceneFitConfig.allow_unconverged`` (the ensemble then
-records ``converged=False``).  At ``tol`` = 1e-3, rendered draws have
-relative solver errors of order 1e-3 to 1e-2, which is negligible
-against the Monte Carlo sampling error of the products (>= 7 % on a
-variance at N_MC = 400, 14 % at 100).  The
-draws are solved in lockstep multi-RHS chunks (``batch``): all
-right-hand sides of a chunk share one batched operator application per
-CG iteration (n_trans NUFFT plans), which is several times cheaper
-than a serial loop on GPU (on CPU the chunk is kept cache-sized) while
-producing the SAME ensemble for every batch size.  The ensemble is
-drawn ONCE per fit and amortized over every epoch, candidate, and
-product, including the full light-curve cross-epoch covariance matrix.
-
-Products: `variance_map`, `covariance_disk`, `flux_variance`, and
-`flux_light_curve_covariance` (the full cross-epoch flux covariance of
-a set of difference products sharing this fit), all sample moments of
-`NoiseEnsemble.difference_draws`.  With a transformation V (the adopted
-whitening V-bullet) the flux products contract the WHITENED draws
-V d^(s) with the delivered-frame weight; no weight is pulled back onto
-the native draws.  Each product records its own component, the
-covariance its draws describe (`NoiseEnsemble.product_component`:
-'mixed' when the fit images and the product's science image were drawn
-from different covariances; ``return_component=True``,
-``CovarianceDisk.component``).
-The dense small-tile oracles in ``undula.oracle`` provide an independent
-check on the estimates.
-
-`noise_absorption` runs the same engine for a different question: the
-leverage score script-L_b of paper Sec. 6.1 (Eq. "mc-leverage") -- how
-much of the differenced exposure's own noise the joint fit writes into
-the scene and renders back into that exposure.
-
-A scene-only member of a joint fit (`undula.joint.WeightedScienceExposure.
-scene_only`: its adopted template has no valid pixel)
-enters the draws like a reference exposure (M = Xi~^{-1}), and its
-difference keeps its variance map and covariance blocks; its flux and
-leverage do not exist, so `NoiseEnsemble.flux_variance`,
-`NoiseEnsemble.flux_light_curve_covariance` and `noise_absorption`
-refuse its product with ValueError naming the reason.
+Notes
+-----
+Scene-only joint members enter draws as reference exposures (``M = Xi~^{-1}``)
+and retain variance maps and covariance disks, while `flux_variance`,
+`flux_light_curve_covariance`, and `noise_absorption` raise ``ValueError``.
 """
 from __future__ import annotations
 
@@ -744,50 +681,49 @@ class NoiseEnsemble:
     def flux_variance(self, diff: DifferenceResult, positions=None,
                       omega=None, transform=None,
                       *, return_component=False):
-        r"""Transient-flux variance of a calibrated weight -- the flux
-        extension of the Sec. 5.7 footnote (photometric weights held
-        fixed across realizations): the sample second moment of the
-        weight contracted with the complete draws, an independent check
-        of Eq. "computable-flux-variance" -- and the retention of THAT
-        weight, zeta = [I_b^inf Var(F_omega)]^{-1/2}.  I_b^inf is the
-        no-reference baseline of Eq. "ideal-reference-snr", built with
-        the SAME calibration templates T as the weight, the adopted
-        template triplet (Eq. "ideal-reference-weight"), and the SAME
-        science variance Xi as the draws (the image's physical map, or its
-        fallback): script-G_b^inf = T^H Xi^{-1} T and
-        I_b^inf = 1 / [(script-G_b^inf)^{-1}]_11.  zeta equals the paper's
-        zeta_b (Eq. "snr-retention") when ``omega`` is the covariance-aware
-        weight of Eq. "flux-weight" on those templates, or, with a
-        transform, the adopted weight of Eq. "local-weight" (Eq.
-        "computable-snr"); no weight calibrated on them gives a larger
-        value than the covariance-aware one.  Default weight (native
-        only): the scene-blind template weight on the same triplet,
-        Xi~^{-1} T (T^H Xi~^{-1} T)^{-1} e_1. Joint members default to
-        their fitted position. A supplied ``omega`` is rescaled to unit
-        response to the adopted template (t, or V t with a transform),
-        then checked against the complete triplet calibration. A nonfinite,
-        zero-response, or uncalibrated weight raises ValueError rather than
-        reporting retention against an incompatible baseline.  The product
-        of a scene-only member of a joint fit has no transient flux:
-        ValueError naming the reason.
+        r"""Estimate flux variance and S/N retention of a frozen weight from MC draws.
 
+        Computes the sample second moment of a calibrated photometric weight
+        contracted with complete difference draws (Sec. 5.7 cross-check of
+        Eq. "computable-flux-variance") and its S/N retention
+        ``zeta = [I_b^inf * Var(F_omega)]^{-1/2}`` against the science-only
+        baseline ``I_b^inf`` (Eqs. "ideal-reference-weight",
+        "ideal-reference-snr", "snr-retention", "computable-snr") using the
+        same adopted template triplet ``T`` and draw science variance ``Xi``.
 
-        transform : optional `WhiteningTransform` V-bullet (or any V with
-             ``apply`` / ``adjoint``) for a weight frozen in the DELIVERED
-             coordinates, e.g. `support_weight(..., transform=V)`.  The
-             WHITENED draws V d^(s) (`difference_draws(transform=V)`) are
-             contracted with omega itself (never pulled back onto the
-             native draws), the template is tau = V T, and the baseline is
-             formed in the
-             same output space, script-G^inf = tau^H (V Xi V^H)^+ tau (Eq.
-             "ideal-reference-weight"), by checked conjugate gradients.  A
-             transform requires ``omega``.
+        Parameters
+        ----------
+        diff : DifferenceResult
+            Native difference frame. Raises ``ValueError`` for a scene-only
+            joint member.
+        positions : array-like or None, optional
+            Adopted shared-plane position(s); joint members default to their
+            profiled position.
+        omega : array-like or None, optional
+            Single frozen weight vector to evaluate (required when ``transform``
+            is given). Rescaled to unit response on the adopted template and
+            verified against full triplet calibration (non-finite, zero-response,
+            or uncalibrated weights raise ``ValueError``). Native ``None``
+            defaults to the ``Xi~``-metric template weight
+            ``Xi~^{-1} T (T^H Xi~^{-1} T)^{-1} e_1``.
+        transform : object or None, optional
+            Optional transformation ``V`` with ``apply`` / ``adjoint`` (e.g.
+            `WhiteningTransform`). Contracts ``V d^(s)`` directly with
+            ``omega`` and solves the output-space baseline
+            ``tau^H (V Xi V^H)^+ tau`` by checked CG (solve records join
+            ``solve_records`` and ``converged``).
+        return_component : bool, default False
+            If ``True``, also return `product_component`.
 
-        Returns (variance, zeta) arrays; with ``return_component=True``
-        (variance, zeta, component), the covariance the draws describe
-        (`product_component`).
-        The transformed baseline's solve records join ``solve_records``
-        and the model's records; ``converged`` includes them.
+        Returns
+        -------
+        variance : ndarray
+            Monte Carlo flux variance per position.
+        zeta : ndarray
+            S/N retention per position (matches Eq. "snr-retention" when
+            ``omega`` is the optimal Eq. "flux-weight" or Eq. "local-weight"
+            weight). Returned as ``(variance, zeta, component)`` when
+            ``return_component=True``.
 
         Paper
         -----
@@ -1046,63 +982,51 @@ def noise_absorption(model: SceneModel, diff: DifferenceResult,
                      n_mc: int = 16, seed=0,
                      tol=1e-3, maxiter=None, batch=None,
                      component="physical", *, return_convergence=False):
-    r"""The leverage score of paper Sec. 6.1 (Eq. "mc-leverage"): how much
-    of the differenced science exposure's OWN noise the joint static-
-    scene fit renders back into that exposure, from noise realizations.
+    r"""Estimate the joint-fit leverage score ``script-L_b`` via Monte Carlo (Sec. 6.1).
 
-    The fit is linear, so its response to noise does not depend on the
-    sky.  As Sec. 6.1 prescribes: draw ``n_mc`` realizations eta_{ls} of
-    the exposure's pixel noise (independent per pixel, from its
-    diagonal covariance Xi: the image's physical variance map, see
-    ``component``), set the noise of every other exposure to zero, push
-    each realization through the FROZEN joint solution map, and render
-    the fitted scene back into the exposure, before any science
-    transformation: the rendered-back image
-    theta_{ls} = B_b Q_{J,lam,k} B_b^H M_b eta_s.  Returns a dict:
+    Draws ``n_mc`` independent pixel-noise realizations ``eta_s`` for the
+    differenced exposure alone (setting all other exposures' noise to zero),
+    propagates them through the frozen joint solution map, and renders back
+    ``theta_s = B_b Q_{J,lam,k} B_b^H M_b eta_s`` on native pixels
+    (Eq. "mc-leverage"). Non-members (and reference-only fits) return zero
+    leverage/absorption and ``left = 1``; scene-only joint members raise
+    ``ValueError``. Cost is ~``n_mc`` batched joint solves.
 
-      leverage  : the paper's script-L_b of Eq. "mc-leverage", the mean
-                  over draws and valid pixels of eta_{ls} theta_{ls} /
-                  Xi_ll -- unity for complete overfitting, towards zero
-                  where the absorption is weak (the paper's N_b counts
-                  the science pixel vector, which excludes flagged
-                  pixels throughout, Sec. 2: the valid pixels);
-      leverage_power : the power-weighted variant sum eta theta /
-                  sum Xi_ll (a ratio of sums over pixels; equal to
-                  ``leverage`` for homoscedastic Xi) -- a software
-                  diagnostic beyond the paper, kept for the identity
-                  below;
-      absorbed  : E||theta||^2 / E||eta||^2 -- the absorbed share of the
-                  noise power (beyond the paper);
-      left      : E||eta - theta||^2 / E||eta||^2 -- the remaining share;
-                  left = noise_power - 2 leverage_power + absorbed holds
-                  exactly on the same draws;
-      per_pixel : (shape) map of E[theta_l^2] / Xi_ll, NaN on masked
-                  pixels -- the per-pixel absorbed share;
-      noise_power : the drawn ||eta||^2 over its expectation (~1; the
-                  Monte Carlo scale of the shares);
-      component : the covariance of the draws, 'physical' or
-                  'scene-independent' (also in the zero result below:
-                  the covariance the draws would use);
-      n_mc, seconds.
+    Parameters
+    ----------
+    model : SceneModel or JointSceneModel
+        Frozen scene model.
+    diff : DifferenceResult
+        Native difference frame for science exposure ``b``.
+    n_mc : int, default 16
+        Number of Monte Carlo realizations.
+    seed : int or SeedSequence, default 0
+        RNG seed.
+    tol : float, default 1e-3
+        Relative CG tolerance for the draw solves.
+    maxiter, batch : int or None, optional
+        Iteration cap and multi-RHS batch size (as in `draw_ensemble`).
+    component : {'physical', 'scene-independent'}, default 'physical'
+        Validated first. ``'physical'`` draws from ``physical_noise``
+        (Eq. "physical-noise-covariances", falling back to ``noise`` with one
+        warning if absent); ``'scene-independent'`` draws from ``noise``
+        silently.
+    return_convergence : bool, default False
+        If ``True``, return ``(result, convergence)`` with the draw-solve
+        summary.
 
-    component : 'physical' (default): the draws use the diagonal Xi of
-         Eq. "physical-noise-covariances" read from the exposure's image
-         (``physical_noise``), or, when the image carries none, its
-         scene-independent ``noise`` Xi~ with one logged warning;
-         'scene-independent': Xi~, silently.  Validated first, whatever
-         the exposure.
-    return_convergence : True returns (result, convergence), the summary
-         of the draw solves behind the score (keys ``solves``,
-         ``iterations``, ``true_residual_max``, ``converged``; the same
-         summary as ``SceneModel._summary_since``).
-
-    For an exposure that did not take part in the fit (reference-only
-    differences, or a non-member) the absorbed share, the leverage and
-    leverage_power are 0 and ``left`` is 1: nothing of its
-    noise is in the scene.  A scene-only member of the joint fit (its
-    adopted template has no valid pixel) has no leverage score:
-    ValueError naming the reason.  ~ n_mc joint solves, batched
-    like `draw_ensemble`.
+    Returns
+    -------
+    result : dict
+        Contains ``leverage`` (unclipped Monte Carlo mean over draws and valid
+        pixels of ``eta * theta / Xi``, Eq. "mc-leverage": approaches 1 in
+        expectation under complete overfitting and 0 under weak absorption;
+        finite-sample estimates can exceed 1), ``leverage_power``
+        (``sum(eta * theta) / sum(Xi)``), ``absorbed``
+        (``E||theta||^2 / E||eta||^2``), ``left``
+        (``E||eta - theta||^2 / E||eta||^2 = noise_power - 2*leverage_power + absorbed``),
+        ``per_pixel`` (map of ``E[theta_l^2] / Xi_ll``, NaN on masked pixels),
+        ``noise_power``, ``component``, ``n_mc``, and ``seconds``.
 
     Paper
     -----

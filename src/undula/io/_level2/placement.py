@@ -255,16 +255,24 @@ def _detector_offset(exp) -> tuple:
 def _geometric_solid_angle_model(exp, tile, detector_origin):
     """Return Omega_geo(u) in steradians and its Level-2 calibration provenance.
 
-    Omega_geo(u) is the geometric solid angle of a virtual pixel centred at u
-    (the space-telescope note's Figures 5 and 8).  SCI and ERR are already
-    calibrated and remain untouched: PHOTMJSR is provenance, not another
-    multiplier.  An AREA image times PIXAR_SR gives the calibrated solid
-    angles, Omega_geo,i = AREA[i] x PIXAR_SR; between native centres the AREA
-    image is bilinearly interpolated, Omega_geo(u) = I[AREA](u) x PIXAR_SR.
-    If AREA is absent, the actual WCS pixel footprint supplies the solid
-    angles.  A lone average PIXAR_SR is never expanded into a spatially
-    constant map.  The tile does not enter: the solid angle is a property of
-    the exposure alone.  Omega_geo,i is Omega_i of Eq. 158 (eq:jwst-response-units).
+    Omega_geo(u) is the solid angle of a virtual pixel centred at u,
+    independent of the tile. Calibrated SCI and ERR remain untouched.
+    PHOTMJSR is recorded for provenance and never reapplied.
+
+    With AREA, Omega_geo,i = AREA[i] x PIXAR_SR at native pixel centres.
+    Between centres, Omega_geo(u) = I[AREA](u) x PIXAR_SR with bilinear
+    interpolation of AREA. A lone PIXAR_SR is never expanded into a constant
+    map. Dividing by Omega_geo,i gives the pixelwise sky-solid-angle unit
+    conversion of Sec. 2.1 (sec:reference-pixel).
+
+    When ``exp.area is None`` (e.g. Roman WFI Level-2 or FITS without AREA),
+    ``_wcs_pixel_solid_angle`` integrates ``exp.wcs`` directly without composing
+    the offset map ``H: r -> r + c(r)``. Using ``exp.wcs`` directly is exact for
+    a chief-ray WCS. For a centroid-type WCS, this omits only the map's shift
+    and local stretch. Across tested Roman WFI F106 and JWST NIRCam F090W
+    detectors (including full-detector corners), this fallback kept the relative
+    solid-angle error < 0.01% for Roman WFI F106 and < 0.04% for JWST NIRCam
+    F090W. Real JWST Level-2 products supply AREA x PIXAR_SR and bypass it.
     """
     offset = np.asarray(detector_origin, float)
     ny, nx = exp.shape

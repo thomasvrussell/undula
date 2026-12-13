@@ -49,7 +49,7 @@ from ._banner import _show_banner_once
 from .geometry import ExposureGeometry
 from .modes import ModeSet
 from .noise import DiagonalNoise, check_physical_noise, finite_image
-from .operators import NormalOperator, ResponseOperator
+from .operators import NormalOperator, ResponseOperator, _map_setup, cpu_action_threads
 from .solve import (
     CGInfo,
     SolveRecords,
@@ -141,97 +141,62 @@ class ReferenceExposure:
 
 @dataclass(frozen=True)
 class SceneFitConfig:
-    r"""Numerical choices of the static-scene fit (paper Section 3.2,
-    the regularized choice; computed as in Section 5.3).
+    r"""Numerical configuration for the static-scene fit (Secs. 3.2 and 5.3).
 
-    ridge   : RELATIVE ridge.  The absolute ridge is
-              lambda = ridge x mean(diag H over the retained band),
-              i.e. the paper's lambda (an absolute scalar in Eq.
-              "static-ridged-normal-matrix") quoted relative to the mean
-              diagonal of the normal matrix -- this package's convention
-              (the convention of the paper's demonstration sections);
-              default 0.004 (the relative ridge of the paper's
-              reference-only demonstrations, with k = 1: Sec. 7.2
-              (sec:roman-example) and Sec. 8.2 (sec:jwst-position); the
-              joint demonstrations use 0.0063).
-              ``ridge=0`` switches the regularization off: the EXACT
-              choice of Section 3.2, Q_+ = H^+ of Eq. "scene-estimator"
-              (joint: Q_{J,+} = H_J^+ of Eq. "joint-scene-solution"),
-              the Moore-Penrose solution of minimum coefficient norm.
-              Every solve at ridge = 0 runs WITHOUT the Jacobi
-              preconditioner from a zero start, so that its iterates
-              stay in Range(H) and reach exactly that solution
-              (preconditioned CG reached the solution of
-              minimum diag(H)-norm instead, which differs by a
-              null-space component that the science response can see),
-              and the refinement rounds are skipped (Q_{0,k} = H^+).
-              The price is more CG iterations at ridge = 0 only.
-              Section 5 adopts the regularized choice throughout; at
-              ridge = 0 the residual filter is the exact choice's
-              delta - P_+ = I - H^+ H, the projector onto Null(H) (see
-              SceneModel.residual_filter), and the bias cap vanishes
-              exactly when the existence condition holds.
-    refine  : the number k of refinement steps of Eq.
-              "static-refinement" (default 1, the k of both demonstrations).  Each
-              step pushes the shrinkage factor
-              phi_{lam,k,r} = 1 - (lam/(s_r+lam))^(k+1) of Eq.
-              "regularized-shrinkage-factor" closer to one on every
-              mode the reference constrains.  Each refinement round is
-              solved for its increment, with its tolerance relative to
-              the increment's own right-hand side (see
-              `solve.ridged_solve`), so every one of the k rounds runs.
-    tol     : finite positive CG relative-residual tolerance of the fit rounds, met by
-              the TRUE residual |rhs - H_lam x| / |rhs|.
-    maxiter : positive integer CG iteration cap per solve (default 1000; the scene fit at
-              tol = 1e-9 typically needs a few hundred Jacobi-PCG
-              iterations per round).  A solve whose true residual has
-              not reached its tolerance raises `solve.ConvergenceError`
-              (unless ``allow_unconverged``).
-    allow_unconverged : False (default): every solve of the fit and of
-              the model's later actions (`SceneModel.q_apply`,
-              `q_apply_many`, `residual_filter`, the solves inside the
-              covariance actions, ...) that does not reach its tolerance
-              raises `solve.ConvergenceError` (a solve that has not
-              reached its tolerance is not the paper's quantity,
-              Eq. "solution-map-action").  True: such a solve is accepted
-              with a logged WARNING and recorded with ``converged=False``
-              in ``SceneModel.solve_records``, so that products built on
-              it can be marked unconverged.  At ridge = 0 a solve of the
-              solution map (H^+ applied to a vector) is not accepted even
-              then: it raises, naming the existence condition of an
-              unbiased difference (that product is refused).
-    nufft_backend : 'auto' | 'finufft' | 'gridding'.
-    nufft_eps     : FINUFFT accuracy.
-    nufft_upsampfac : FINUFFT fine-grid upsampling factor (None = the
-              library default 2.0; 1.25 shrinks the internal FFT ~2.5x
-              and is accurate to eps >= ~1e-6 -- pair it with a matching
-              ``nufft_eps``).
-    precision, diagnostic_precision : 'double' only.  Single and mixed
-              settings are rejected rather than silently reinterpreted.
-              Every solve is judged by its true residual.
-    gpu_streams : number of CUDA streams shared round-robin by all
-              fitted exposures (cupy backend only; 0 = off, the
-              default; ignored on CPU).  Distinct-stream exposures
-              overlap their per-exposure NUFFTs in the normal
-              application; results are unchanged beyond fp roundoff.
-    real_structure : True lets every ResponseOperator of the fit (on a
-              GPU, and with FINUFFT on the CPU) use the packed
-              real-structure transforms of `undula.operators` (two rank
-              terms per complex NUFFT per direction; inactive cases keep
-              the general route bit for bit).  Default False -- the
-              library default is unchanged.
-    gpu_devices : None (default: one device, the selected one) or a
-              sequence of distinct CuPy device ids starting with the
-              selected device (cupy backend only; ignored on CPU).  The
-              exposure terms of the fit's normal action are then dealt
-              round-robin over these devices and run side by side
-              (`operators.NormalOperator.distribute`; the joint fit
-              includes its science terms).  Every array the caller sees
-              stays on the first device.  The action equals the
-              single-device one to the NUFFT accuracy, not bit for bit.
-              Each exposure assigned to another device holds a second
-              set of NUFFT plans there (about 0.5 GiB per device for a
-              typical 512-pixel, 13-reference, rank-5 tile).
+    Attributes
+    ----------
+    ridge : float, default 0.004
+        Relative ridge parameter; the absolute ridge applied is
+        ``lambda = ridge * mean(diag(H) on band)`` (Eq.
+        "static-ridged-normal-matrix"; reference-only demonstrations in
+        Sec. 7.2 (sec:roman-example) and Sec. 8.2 (sec:jwst-position) use
+        ``0.004``, joint demonstrations use ``0.0063``). Setting ``ridge=0``
+        selects the exact Moore-Penrose choice ``H^+`` (Eq. "scene-estimator",
+        joint Eq. "joint-scene-solution"), running unpreconditioned CG from
+        zero with refinement skipped so iterates remain in ``Range(H)`` and
+        the residual filter reduces to ``I - H^+ H``.
+    refine : int, default 1
+        Number ``k`` of iterated-Tikhonov refinement rounds
+        (Eq. "static-refinement"), each solved for its increment relative to
+        the increment RHS (`solve.ridged_solve`), moving shrinkage
+        ``1 - (lam / (s_r + lam))**(k + 1)`` (Eq. "regularized-shrinkage-factor")
+        closer to 1 on constrained modes.
+    tol : float, default 1e-9
+        Positive finite CG tolerance checked on the true residual
+        ``|rhs - H_lam x| / |rhs|``.
+    maxiter : int, default 1000
+        Maximum CG iterations per solve. Raises `solve.ConvergenceError` if
+        unmet unless ``allow_unconverged=True``.
+    allow_unconverged : bool, default False
+        If ``False``, any unconverged fit or downstream solution-map solve
+        (Eq. "solution-map-action") raises `solve.ConvergenceError`. If
+        ``True``, records ``converged=False`` in ``SceneModel.solve_records``
+        with a warning (except solution-map solves at ``ridge=0``, which
+        always raise).
+    nufft_backend : {'auto', 'finufft', 'gridding'}, default 'auto'
+        NUFFT execution backend.
+    nufft_eps : float, default 1e-9
+        Requested FINUFFT accuracy.
+    nufft_upsampfac : float or None, default None
+        FINUFFT fine-grid upsampling factor (``None`` delegates to FINUFFT's
+        automatic selection; 1.25 cuts internal FFT memory ~2.5x for
+        ``eps >= ~1e-6``).
+    precision, diagnostic_precision : {'double'}, default 'double'
+        Only double precision is supported; single and mixed precision are
+        rejected.
+    gpu_streams : int, default 0
+        Number of CUDA streams shared round-robin across fitted exposures on
+        CuPy (0 disables; ignored on CPU).
+    real_structure : bool, default False
+        Enable packed real-structure transforms in `undula.operators` (two
+        rank terms per complex NUFFT; inactive operators keep the general
+        route bit-for-bit).
+    gpu_devices : tuple of int or None, default None
+        Distinct CuPy device IDs starting with the active device to distribute
+        exposure normal terms round-robin (`operators.NormalOperator.distribute`);
+        caller arrays stay on the first device (matches single-device to NUFFT
+        accuracy; ignored on CPU).
+
     Paper
     -----
     Sec. 3.2 (sec:scene-blind-construction), Static-Scene Fit and Differencing (the regularized
@@ -307,70 +272,49 @@ class SceneFitConfig:
 
 
 class SceneModel:
-    r"""The regularized static-scene fit of the reference-only
-    construction and its cached solve machinery (paper Secs. 3.2 and
-    3.6, computed as in Sec. 5.3).
+    r"""Fitted static-scene model and cached linear-solve operators (Secs. 3.2, 3.6, 5.3).
 
-    `JointSceneModel` (undula.joint) inherits every method with the
-    joint normal operator, so the methods below serve both
-    constructions, as the construction label oslash of Section 5 does:
-    H, H_lam, Q_{lam,k} and delta - P here (oslash omitted); H_J,
-    H_{J,lam}, Q_{J,lam,k} and delta - P_J on a JointSceneModel.
+    Serves the reference-only construction directly (`H`, `H_lam`, `Q_{lam,k}`,
+    `I - P`) and is subclassed by `JointSceneModel` (``undula.joint``) with the
+    joint normal operator (`H_J`, `H_{J,lam}`, `Q_{J,lam,k}`, `I - P_J`).
 
     Attributes
     ----------
-    modes        : the ModeSet.
-    coefficients : fitted scene coefficient grid f-hat_{lam,k}
-                   (host complex (side, side)).
-    lam          : absolute ridge lambda actually applied.
-    refine       : refinement count k.
-    config       : the SceneFitConfig used.
-    fit_info     : list of CGInfo, one per fit round that ran (the
-                   initial solve + the k refinement rounds; at lam = 0
-                   the initial solve alone, the rounds being skipped;
-                   empty for a maps-only model).  Each record's
-                   ``seconds`` is the wall time of its round, so
-                   ``sum(i.seconds for i in fit_info)`` times the fit's
-                   CG solves alone (without the build of the operators).
-    reference_exposures : the fitted reference exposures (tuple of
-                   `ReferenceExposure`, in operator order), so that
-                   consumers read each image's covariances from the
-                   image.  On a `JointSceneModel` the fitted science
-                   exposures are ``science_exposures``.
-    maps_only    : True for the static-scene fit's maps built without a
-                   fit (``diagnostics.build_scene_fit_operators``): H, the
-                   ridge, the solution map Q and the residual filter are
-                   those of the fit, the coefficients are zero and no
-                   solve has run.  False for a fitted model.
-    solve_records : `solve.SolveRecords`, one `CGInfo` per CG solve the
-                   model has run -- the fit rounds (with their residual
-                   histories), then every later solve of `q_apply`,
-                   `q_apply_many`, `residual_filter` (`_many`),
-                   `_ridged_solve` and the null-space projection,
-                   including the solves nested in the covariance actions
-                   (compact records: no residual history; a batched solve
-                   keeps one record per column in ``CGInfo.columns``).
-                   It reads like a list (``len``, indexing, slicing
-                   ``[mark:]``, iteration) but holds bounded memory: the
-                   recent records in full, the scalar fields of the last
-                   ``solve.SOLVE_RECORDS_HISTORY`` solves exactly, older
-                   ones folded (see `solve.SolveRecords`;
-                   ``solve_records.summary_since(mark)`` summarises a
-                   step).  Every one of those solves is checked by
-                   `solve.check_converged` with ``config.allow_unconverged``:
-                   by default an unconverged solve raises
-                   `solve.ConvergenceError` after it is recorded; at
-                   lam = 0 an unconverged solution-map solve raises
-                   whatever ``allow_unconverged`` says.
+    modes : ModeSet
+        Retained Fourier mode grid.
+    coefficients : ndarray, shape (side, side)
+        Fitted complex scene coefficients ``f-hat_{lam,k}`` on the host.
+    lam : float
+        Absolute ridge parameter actually applied.
+    refine : int
+        Number of refinement rounds ``k``.
+    config : SceneFitConfig
+        Fit configuration used.
+    fit_info : list of CGInfo
+        One record per executed fit round (initial solve plus ``k`` refinement
+        rounds; initial solve only at ``lam=0``; empty if ``maps_only=True``).
+        ``sum(i.seconds for i in fit_info)`` times the fit CG solves alone.
+    reference_exposures : tuple of ReferenceExposure
+        Fitted reference exposures in operator order (`JointSceneModel` also
+        stores ``science_exposures``).
+    maps_only : bool
+        ``True`` when constructed without running a fit
+        (`diagnostics.build_scene_fit_operators`); coefficients are zero while
+        ``H``, ``lam``, ``Q``, and ``residual_filter`` remain active.
+    solve_records : solve.SolveRecords
+        Bounded-memory log of every CG solve executed on the model (fit rounds,
+        `q_apply`, `q_apply_many`, `residual_filter`, null-space projections,
+        and nested covariance solves; summarize via ``summary_since(mark)``).
+        Every solve is checked via `solve.check_converged` against
+        ``config.allow_unconverged`` (solution-map solves at ``lam=0`` always
+        raise on non-convergence).
 
-    Tolerances of the later solves: every method below that solves takes
-    ``tol`` (the relative CG tolerance each solve must reach in the TRUE
-    residual).  Its default ``None`` means ``DEFAULT_SOLVE_TOL`` = 1e-8
-    on the double-precision model.
-
-    Removed: ``bias_certificate`` (this package's bias-cap diagnostic,
-    beyond the paper, is `worst_point_source_residual`).  Reading it
-    raises AttributeError.
+    Notes
+    -----
+    Downstream solve methods accept ``tol=None``, which defaults to
+    ``DEFAULT_SOLVE_TOL = 1e-8`` on the true residual. Reading the removed
+    attribute ``bias_certificate`` raises ``AttributeError`` (use
+    `worst_point_source_residual`).
 
     Paper
     -----
@@ -901,89 +845,63 @@ class SceneModel:
     def point_source_residual(self, science, positions, k=None,
                               tol=None, maxiter=None, transform=None, *,
                               return_convergence=False, batch=None):
-        r"""Per-position point-source residual ratios of the delivered
-        difference image (beyond the paper):
+        r"""Compute delivered point-source residual amplitude ratios (beyond the paper).
 
-            ratio(x) = || V B (delta - P) vartheta(x) ||_2
-                       / || V B vartheta(x) ||_2,
+        Evaluates the scene-independent amplitude-leakage ratio
 
-        with vartheta(x) the paper's unit-point-source coefficient
-        vector (Eq. "scenespace"; `ModeSet.point_source`), C =
-        V B (delta - P) the residual static-scene response of Eq.
-        "gls-residual-operator", and V the adopted science-side
-        transformation of this product, passed as ``transform``: the
-        residual a unit point source at x leaves in the DELIVERED
-        difference image as a fraction of its own delivered amplitude.
-        V acts on the valid science pixels (Sec. 2 excludes flagged pixels
-        from the pixel vectors), as in the delivered difference of Eq.
-        "delivered-difference" (V applied to the native difference D|_I,
-        the difference at V = I): both
-        renderings are restricted to the valid pixels (weight > 0) before
-        ``transform.apply``, which changes nothing for the scene-independent
-        whitening (it zeroes flagged pixels itself) and makes the identity
-        transform of mode 2 the paper's V = I over the valid pixels.  The
-        maximum over the sampled positions is this package's bias cap
-        (`worst_point_source_residual`, beyond the paper).
-        At ridge = 0 the residual filter is the projector I - H^+ H of
-        the exact choice (see `residual_filter`), so the ratio vanishes
-        at every position exactly when the existence condition
-        Null(A) subset Null(B) holds.  The ratio is the limiting case of
-        the whole static-scene flux concentrated into a point source; it
-        measures amplitude leakage, not a signed flux fraction.  Scene
-        independent: computable from the responses, the reconstruction and
-        the adopted whitening alone.
+            ratio(x) = || V B (I - P) vartheta(x) ||_2 / || V B vartheta(x) ||_2
 
-        ``transform`` is REQUIRED: the diagnostic exists only for the
-        delivered difference, the paper's final product (evaluating the
-        ratio at V = I over valid pixels beside a whitened product is not
-        a valid certificate).
+        where ``vartheta(x)`` is the unit point source (Eq. "scenespace"),
+        ``C = V B (I - P)`` is the residual static-scene response (Eq.
+        "gls-residual-operator"; joint Eq. "joint-residual-operator" on
+        `JointSceneModel`), and ``V`` is the required delivered transformation
+        applied after masking invalid science pixels (Eq. "delivered-difference").
+        At ``ridge=0``, the ratio vanishes everywhere iff
+        ``Null(H) <= Null(V B)`` (which matches ``Null(A) <= Null(B)`` on a
+        reference-only model or ``Null(H_J) <= Null(B)`` on a `JointSceneModel`
+        when ``V`` preserves science modes, Eq. 25). Near a joint-fit
+        transient, template deflation can increase the local residual (see
+        `residual_vs_separation`).
 
-        On a `JointSceneModel` the filter acts with H_J (the joint
-        residual response C_J of Eq. "joint-residual-operator", with
-        V_J-bullet); the ratio, its sweep (`worst_point_source_residual`)
-        and its reading are otherwise identical for the two constructions.
-        Near coincidence with the transient the joint filter can leave
-        a larger residual than far from it -- the template-deflated
-        science pixels constrain a coincident static source least --
-        and `residual_vs_separation` displays that curve when wanted.
+        Parameters
+        ----------
+        science : ScienceExposure or ResponseOperator
+            Science exposure or response operator supplying ``B`` and valid
+            pixels (positive weights; unweighted operators keep all pixels).
+        positions : array-like, shape (2,) or (Npos, 2)
+            Finite shared-plane coordinates of unit point sources.
+        k : int or None, optional
+            Refinement count (defaults to ``self.refine``).
+        tol, maxiter : float or int, optional
+            CG tolerance (default ``DEFAULT_SOLVE_TOL = 1e-8``) and iteration
+            cap for each residual-filter solve.
+        transform : object
+            Required science-side transformation ``V`` (`WhiteningTransform`
+            in mode 1 or `IdentityTransform` in mode 2; only ``apply`` is
+            called). ``None`` raises ``ValueError``.
+        return_convergence : bool, default False
+            If ``True``, return ``(ratios, convergence)`` including solve
+            records and per-position ``response_norms``.
+        batch : int or None, optional
+            Optional positive batch size for grouped solves/renderings.
 
-        science   : ScienceExposure or ResponseOperator whose response
-                    renders the residual; its valid pixels are those of
-                    positive weight (a ResponseOperator's ``weights``, a
-                    ScienceExposure's noise mask; an unweighted operator
-                    has every pixel valid).
-        positions : (Npos, 2) or (2,) plane positions of the unit
-                    point source.
-        k         : refinement count (default: this model's config).
-        tol       : CG tolerance of every residual-filter solve (default
-                    1e-8 in double precision; see the class docstring).
-        transform : the adopted science-side transformation of this
-                    exposure: the frozen scene-independent whitening
-                    V-bullet (`WhiteningTransform`, mode 1) or the identity
-                    transform of mode 2 (V = I declared,
-                    `whitening.IdentityTransform`); any object whose
-                    ``apply`` maps a flat host vector of the exposure's
-                    pixel count to the delivered frame (the ratio uses V
-                    only, never its adjoint).  None raises ValueError.
-        return_convergence : False (default): return the ratios alone.
-                    True: return (ratios, convergence), ``convergence``
-                    the summary of the solves behind them (``solves``,
-                    ``iterations``, ``true_residual_max``, ``converged``,
-                    ``exact``; `solve.SolveRecords.summary_since`), so
-                    that a ratio computed under
-                    ``SceneFitConfig.allow_unconverged=True`` carries
-                    ``converged=False`` and its worst true residual.
+        Returns
+        -------
+        ratios : ndarray, shape (Npos,)
+            Point-source residual ratios (or ``(ratios, convergence)`` when
+            ``return_convergence=True``).
 
-        Norms use scaled sums of squares, with no small-response floor.
-        Zero direct response, invalid patterns or an unrepresentable ratio
-        raise ResidualRatioError, preserving the sampled domain. When
-        convergence is requested, its response_norms field records both
-        per-position norms and the denominator range; stable arithmetic does
-        not establish that the underlying solves were accurate.
+        Raises
+        ------
+        ResidualRatioError
+            If direct delivered response norm is zero, valid native samples are
+            non-finite, or the ratio is not representable as a finite float.
 
-        Cost per position: (k+1) ridged solves + 2 science renderings
-        + 2 whitening applications.  Returns a (Npos,) float array of
-        ratios (and the convergence summary, see above).
+        Notes
+        -----
+        Norms use scaled sums of squares without a small-response floor. Cost
+        per position: ``k + 1`` ridged solves, 2 science renderings, and 2
+        applications of ``V``.
 
         Paper
         -----
@@ -1095,90 +1013,55 @@ class SceneModel:
                                     n_sub=None, margin=None, k=None,
                                     tol=None, maxiter=None, transform=None, *,
                                     return_convergence=False):
-        r"""This package's bias cap (beyond the paper): the maximum of
-        `point_source_residual` over sampled positions across the tile T_L
-        that the science exposure covers.  The sweep rule is this package's:
-        the residual is
-        band limited in the source position, so a sub-pixel grid finer
-        than 1/(2 nu_c) samples it without aliasing, and in practice
-        the sub-pixel phase dominates, so a sub-pixel sweep repeated at
-        field points spread over the whole tile suffices.  The maximum
-        over the sampled positions is a LOWER bound on the maximum over
-        the continuous covered part of the tile (no peak interpolation is
-        done).
+        r"""Sweep `point_source_residual` over covered tile positions (bias cap).
 
-        Coverage.  The maximum runs over the sweep positions the science
-        exposure covers: a position x counts when the inverse map of the
-        science geometry, u = Gamma_b^{-1}(x) (``geometry.mapping.inverse``),
-        lies within 0.5
-        detector pixel in max-norm of the centre of a valid science pixel
-        (weight > 0, the pixels the ratio is formed on), i.e. when x lies on
-        the exact footprint of a valid pixel, rotated or distorted -- the
-        test the workflow's ``_validation_center`` applies to the adopted
-        position.  Why: where the science exposure has no valid pixel, the
-        ratio compares two far response tails and can exceed the cap on the
-        footprint by orders of magnitude.  The ratio is evaluated only at
-        the covered positions.  A position whose inverse map fails (raises
-        ValueError, as a Newton inverse that does not converge far outside
-        a distorted map's domain does, or returns a non-finite point) is
-        not covered, is recorded separately and is counted in one WARNING
-        per sweep.  A sweep with no covered position raises ValueError,
-        before any solve.  ``margin``
-        still only shapes the sweep region: a rectangular margin cannot
-        establish coverage for a rotated footprint, so coverage is checked
-        here whatever the margin.
+        Deterministic, data-independent diagnostic (beyond the paper) that
+        computes a lower bound on the worst-case point-source amplitude
+        leakage over the covered portion of ``T_L`` (no peak interpolation).
+        Applies identically to reference-only and `JointSceneModel` fits.
 
-        The field points: per axis the n midpoints of n equal cells of
-        [margin, L - margin], i.e. margin + (j + 1/2)(L - 2 margin)/n,
-        j = 0 .. n-1; with the default margin 0 they cover the whole tile
-        T_L, and a single field point sits at the tile centre L/2.
+        Parameters
+        ----------
+        science : ScienceExposure or ResponseOperator
+            Science exposure or operator whose geometry and valid-pixel mask
+            define coverage and rendering.
+        n_field : int or tuple of int, default 3
+            Field cells per axis ``(nx, ny)`` over ``[margin, L - margin]``;
+            midpoints sit at ``margin + (j + 0.5) * (L - 2 * margin) / n``.
+        n_sub : int or None, optional
+            Sub-pixel phases per axis at each field point (defaults to
+            ``ceil(2 * nu_c) + 1``, keeping phase step ``1 / n_sub`` below
+            ``1 / (2 * nu_c)``).
+        margin : float or None, optional
+            Tile-edge margin in plane pixels (default 0). Shapes only the
+            candidate sweep grid; uncovered positions are always excluded.
+        k, tol, maxiter : optional
+            Passed to `point_source_residual`.
+        transform : object
+            Required adopted science-side transformation ``V`` (mode 1
+            whitening or mode 2 identity); ``None`` raises ``ValueError``.
+        return_convergence : bool, default False
+            If ``True``, appends the solve convergence summary to the
+            returned `BiasCapSweep`.
 
-        n_field : field points per axis, an int or an (nx, ny) pair
-                  (default 3, i.e. 3 x 3).
-        n_sub   : sub-pixel phases per axis at each field point
-                  (default ceil(2 nu_c) + 1, which keeps the sweep
-                  spacing 1/n_sub below the resolution bound
-                  1/(2 nu_c)); the phases are field point + j / n_sub.
-        margin  : optional margin in pixels kept from the tile edge
-                  (default 0, the whole tile).  It only shapes the sweep
-                  region; positions the science exposure does not cover
-                  are left out whatever the margin (see Coverage).
-        transform : the adopted science-side transformation, REQUIRED as
-                  in `point_source_residual` (the cap uses the
-                  transformation of the delivered difference; None
-                  raises ValueError): the frozen scene-independent whitening
-                  V-bullet (mode 1) or the identity transform of mode 2
-                  (V = I declared).  Its name is recorded
-                  (``transform_name``: ``transform.name`` when it has one,
-                  "scene-independent-whitening" or "identity", else its
-                  class name).
-        tol     : as in `point_source_residual`.
-        return_convergence : True appends the convergence summary of the
-                  sweep's solves to the return (as in
-                  `point_source_residual`).
+        Returns
+        -------
+        BiasCapSweep
+            Unpacks as ``(ratio, x_worst, positions, ratios)`` (plus
+            ``convergence`` when ``return_convergence=True``) and records
+            ``transform_name``, ``n_field``, ``n_sub``, ``margin``, ``region``,
+            and coverage counts/positions (``n_sweep_points``, ``n_covered``,
+            ``uncovered_positions``, ``n_inverse_failed``,
+            ``inverse_failed_positions``, ``coverage_rule``).
 
-        Deterministic and data independent: computable from the observing
-        plan, the instrument model and the frozen whitening
-        alone, before any pixel value of the science exposure is used (the
-        coverage reads the science geometry and its valid-pixel mask only).
-        The same sweep serves both constructions (on a `JointSceneModel`
-        the ratios are those of the joint residual response C_J); the
-        curve against separation stays available as
-        `residual_vs_separation`.
-
-        Returns a `BiasCapSweep`: the tuple (ratio, x_worst, positions,
-        ratios) -- the cap, the worst position, and the covered sweep
-        positions with their ratios -- or, with ``return_convergence=True``,
-        (ratio, x_worst, positions, ratios, convergence); it unpacks as
-        before and also records ``transform_name``, ``n_field``, ``n_sub``,
-        ``margin``, the sampled ``region`` and the coverage:
-        ``n_sweep_points``, ``n_covered``, ``uncovered_positions`` (every
-        left-out position), ``n_inverse_failed`` with
-        ``inverse_failed_positions`` (the left-out positions whose inverse
-        map failed) and ``coverage_rule``.
-        Cost: one inverse map per sweep position, then, at each covered
-        position of the (nx n_sub)(ny n_sub), (k+1) ridged solves +
-        2 renderings + 2 transform applications.
+        Notes
+        -----
+        A sweep point ``x`` is covered iff ``u = Gamma_b^{-1}(x)`` lies within
+        0.5 detector pixel (max-norm) of a valid science pixel center. Inverse
+        map failures are excluded and logged once; zero covered positions raise
+        ``ValueError`` before any solve. Cost: one inverse map per sweep point
+        plus ``(k + 1)`` ridged solves, 2 renderings, and 2 transforms per
+        covered point.
 
         Paper
         -----
@@ -1594,22 +1477,61 @@ def _fit_streams(xp, requested, n_exposures):
             for _ in range(min(requested, n_exposures))]
 
 
+def _independent_transfers(exposures, modes):
+    """Only independent, already compiled stamp fields may initialize together.
+
+    Check the full expansion key. A build for another band or another
+    receiving mask must still run on the build's own thread budget.
+    """
+    from .response import EPSFTransfer, GriddedEPSFTransfer
+
+    owners = set()
+    axis = (np.arange(-modes.kmax, modes.kmax + 1) / modes.L).tobytes()
+    frequencies = (axis, axis)
+    band = modes.band.tobytes()
+    for exposure in exposures:
+        geometry = exposure.geometry
+        if type(geometry) is not ExposureGeometry or type(exposure.noise) is not DiagonalNoise:
+            return False
+        for transfer in (exposure.transfer, getattr(exposure, "transient_transfer", None)):
+            if transfer is None:
+                continue
+            if (type(transfer) not in (GriddedEPSFTransfer, EPSFTransfer)
+                    or id(transfer) in owners
+                    or not transfer._has_cached_expansion(
+                        modes, geometry, frequencies=frequencies, band=band)):
+                return False
+            owners.add(id(transfer))
+    return True
+
+
+def _initialize_exposures(build, modes, exposures, config, xp):
+    """Keep user callables, cold builds and device setup on the calling thread."""
+    jobs = enumerate(exposures)
+    if (xp is np and type(modes) is ModeSet and getattr(config, "real_structure", False)
+            and cpu_action_threads(len(exposures)) >= 4
+            and _independent_transfers(exposures, modes)):
+        return list(_map_setup(build, jobs, modes.side))
+    return list(map(build, jobs))
+
+
 def _build_reference_operators(modes, exposures, config, xp, *, streams=None):
     """Response operators of the reference exposures and the assembled
     weighted normal operator H."""
     _check_exposure_identities(("reference", exposures))
     if streams is None:
         streams = _fit_streams(xp, config.gpu_streams, len(exposures))
-    ops = []
-    # `a` is the paper's reference-exposure index (Sec. 5.2, Eq.
-    # "static-forward-nufft-action"); k in this module is the refinement count.
-    for a, exp in enumerate(exposures):
+
+    def build(job):
+        a, exp = job
         w = exp.noise.weights(exp.geometry.nsamp)
         if not np.any(w > 0):
             raise ValueError(f"reference exposure {a} is fully masked")
-        ops.append(ResponseOperator.from_config(
+        return ResponseOperator.from_config(
             modes, exp.geometry, exp.transfer, config, weights=w, xp=xp,
-            stream=streams[a % len(streams)] if streams else None))
+            stream=streams[a % len(streams)] if streams else None)
+
+    ops = _initialize_exposures(build, modes, exposures, config, xp)
     return ops, NormalOperator(ops)
 
 
