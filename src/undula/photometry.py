@@ -308,7 +308,7 @@ _WHITENING_STRING = (
     "Sec. 5.6 route, photometry.support_weight(diff, x, PhysicalDifferenceCovariance(diff), "
     "transform=V) with photometry.delivered_variance(...), or pass the whitening V itself "
     "(an object with apply / adjoint, e.g. whitening.WhiteningTransform): "
-    "{where}(diff, x, transform=V) measures omega . (V D) on the delivered image.")
+    "measure_flux(diff, x, transform=V) measures omega . (V D) on the delivered image.")
 
 
 @dataclass
@@ -1353,9 +1353,10 @@ def support_weight(diff: DifferenceResult, x_adopted, covariance, transform=None
         position (displaced positions raise ``ValueError``).
     covariance : PhysicalDifferenceCovariance or similar
         Native difference covariance operator ``Delta|_I`` (Sec. 5.4).
-    transform : object or None, optional
-        Optional science-side transformation ``V`` with ``apply`` / ``adjoint``
-        (e.g. `whitening.WhiteningTransform`); ``None`` uses ``V = I``.
+    transform : object, 'identity', or None, optional
+        Science-side transformation ``V`` with ``apply`` / ``adjoint``.
+        ``None``, ``'identity'`` and identity maps keeping every valid science
+        pixel use the native weight. A narrower mask still selects pixels.
     radius : float or None, optional
         Support radius for ``S_b`` in shared-plane science-pixel units (using
         the WCS-distorted science geometry). ``None`` uses ``max(4.0, 1.5 * foot)``
@@ -1425,7 +1426,8 @@ def support_weight(diff: DifferenceResult, x_adopted, covariance, transform=None
     xp = diff.model.xp
     ny, nx = diff.shape
     n = ny * nx
-    valid = np.asarray(_to_host(diff.science_operator.weights), float).ravel() > 0
+    valid = _science_valid(diff)
+    transform = _resolve_transform(transform, "support_weight", valid)
     iterations = int(iterations)
     if iterations < 1:
         raise ValueError(f"iterations={iterations}: at least one conjugate-gradient step")
@@ -1570,16 +1572,19 @@ def delivered_variance(covariance, omega, transform=None):
     it is omega^H Delta|_I omega, one native action.  One covariance
     action; exact for the frozen weight whatever built it.
 
-    covariance : the native covariance action (an object with ``apply``,
-        and ``quadratic_form`` for V = I; both covariance classes of this
-        module qualify).
-    omega      : the flat weight in the coordinates of ``transform``.
-    transform  : the prescribed V (an object with ``apply`` / ``adjoint``;
-        the adopted whitening V-bullet), or None. Its optional
-        ``output_valid`` mask declares excluded delivered coordinates;
-        weights there are selected away before either contraction factor
-        is used. IdentityTransform and WhiteningTransform expose their
-        masks this way. Without an output mask, every weight must be finite.
+    Parameters
+    ----------
+    covariance : object
+        Native covariance with ``quadratic_form`` for native weights or
+        ``apply`` for weights supplied with an explicit transform.
+    omega : array-like
+        Flat weight in the coordinates of ``transform``.
+    transform : object, 'identity', or None, optional
+        ``None`` and ``'identity'`` use the native quadratic form. An explicit
+        operator with ``apply`` / ``adjoint`` uses delivered coordinates.
+        Its optional ``output_valid`` mask excludes weights from both factors
+        of the contraction. `IdentityTransform` and `WhiteningTransform` expose
+        this mask. Without an output mask, every weight must be finite.
         The native covariance mask is not an output mask for a general V.
 
     Paper
@@ -1601,6 +1606,7 @@ def delivered_variance(covariance, omega, transform=None):
       \operatorname{Var}(\widehat F_{\oslash,b}\mid f,\{F_{\mathscr b}\}) =
       ((\omega^\bullet_\oslash)^p)^*(\Delta^\bullet_\oslash)_{pq}(\omega^\bullet_\oslash)^q
     """
+    transform = _resolve_transform(transform, "delivered_variance")
     om = np.asarray(omega, float).ravel()
     if transform is None:
         return float(covariance.quadratic_form(om))
@@ -1648,7 +1654,8 @@ def physical_flux_variance(diff: DifferenceResult, omega, transform=None, *,
     from the images (falling back to scene-independent noise with a
     recorded warning if any map is missing).  ``tol`` / ``maxiter``
     control the nested solves of the action, which follow the fit's
-    convergence policy.
+    convergence policy. ``transform=None`` and ``transform='identity'`` use
+    the native frame. An explicit transform uses the transformed frame.
 
     Returns (variance, info): info holds ``component`` and
     ``image_components`` (which variances entered), ``frame`` ('native'
@@ -1682,6 +1689,7 @@ def physical_flux_variance(diff: DifferenceResult, omega, transform=None, *,
       used.
     """
     _refuse_scene_only(diff, "physical_flux_variance")
+    transform = _resolve_transform(transform, "physical_flux_variance")
     phys = _physical_covariance(diff, tol, maxiter)
     records = getattr(diff.model, "solve_records", None)
     n0 = len(records) if records is not None else 0
@@ -2023,9 +2031,10 @@ def transformed_weight(diff: DifferenceResult, x_adopted, transform,
         Adopted shared-plane position ``x-check_{*,b}``. On a joint-fit
         member, must match the member's protected fitted position (displaced
         positions raise ``ValueError``).
-    transform : object
+    transform : object, 'identity', or None
         Linear operator with ``apply(x) -> (P,)`` and ``adjoint(y) -> (N,)``
         host-float actions on flat science pixels (masked pixels zeroed).
+        ``None`` and ``'identity'`` use ``V = I`` in the same output-space solve.
     covariance : {'physical', 'scene-independent'}, default 'physical'
         Covariance ``Delta`` used to solve ``(V Delta V^H) Z = script-T``
         (App. B Eq. "om-model"): `PhysicalDifferenceCovariance` or
@@ -2081,6 +2090,11 @@ def transformed_weight(diff: DifferenceResult, x_adopted, transform,
     route = _covariance_word(covariance, where="transformed_weight")
     _refuse_scene_only(diff, "transformed_weight")
     _require_protected_joint_position(diff, x_adopted, "transformed_weight", single=True)
+    transform = _resolve_transform(transform, "transformed_weight")
+    if transform is None:
+        from .whitening import IdentityTransform
+
+        transform = IdentityTransform()
     model = diff.model
     tol = _default_tol(model, tol)
     nested = _nested_tol(model, tol)
@@ -2127,39 +2141,34 @@ def _science_valid(diff) -> np.ndarray:
     return np.asarray(_to_host(diff.science_operator.weights), float).ravel() > 0
 
 
-def _resolve_transform(transform, where, science_valid=None):
-    """The prescribed transformation of a photometry request: None for
-    V = I, else the object.  V = I is None, the string 'identity', or an
-    object whose ``name`` is 'identity' (the declared V = I of mode 2,
-    `whitening.IdentityTransform`) whose ``valid`` mask is None or True on
-    every valid science pixel (``science_valid``, flat bool): only then is
-    it the identity on every pixel the photometry reads.  An 'identity'
-    object that masks a valid science pixel is the selection
-    V = diag(valid), a rank-deficient V, and is returned as a general V;
-    so is one whose mask cannot be checked (no ``science_valid``, or a
-    mask of another length).  The string 'whitening' was removed and
-    raises."""
+def _resolve_transform(transform, where, science_valid=None, *, require_adjoint=True):
+    """Resolve ``None`` and ``'identity'`` to the native frame.
+
+    Pass ``science_valid`` to also skip identity maps that keep every valid
+    science pixel. Without it, preserve explicit operators for delivered
+    masks, frame metadata and Monte Carlo baseline solves.
+    """
     if transform is None:
         return None
+    required = ("apply", "adjoint") if require_adjoint else ("apply",)
+    spec = "apply / adjoint" if require_adjoint else "apply"
     if isinstance(transform, str):
         if transform == "whitening":
             raise ValueError(_WHITENING_STRING.format(where=where))
         if transform == "identity":
             return None
         raise ValueError(f"{where}: transform {transform!r} is not 'identity' or an "
-                         "object with apply / adjoint (the prescribed V)")
-    if getattr(transform, "name", None) == "identity":
+                         f"object with {spec} (the prescribed V)")
+    if not all(callable(getattr(transform, method, None)) for method in required):
+        raise ValueError(f"{where}: transform must have {spec} (the prescribed V)")
+    if science_valid is not None and getattr(transform, "name", None) == "identity":
         keep = getattr(transform, "valid", None)
         if keep is None:
             return None
         keep = np.asarray(keep, bool).ravel()
-        if science_valid is not None:
-            sv = np.asarray(science_valid, bool).ravel()
-            if keep.size == sv.size and bool(np.all(keep[sv])):
-                return None
-    if not (hasattr(transform, "apply") and hasattr(transform, "adjoint")):
-        raise ValueError(f"{where}: transform must have apply / adjoint (the "
-                         "prescribed V and its adjoint)")
+        sv = np.asarray(science_valid, bool).ravel()
+        if keep.size == sv.size and np.all(keep[sv]):
+            return None
     return transform
 
 

@@ -8,6 +8,11 @@ Transformed certification solves in `measure_flux` and `transformed_weight`
 now share the native solver's warning above 5,000 retained modes, issued once
 per `DifferenceResult`.
 
+Photometry and `NoiseEnsemble` now accept `"identity"` wherever `None` selects
+the native frame. `support_weight` skips identity maps that retain every valid
+science pixel. Explicit operators keep their delivered masks, variance frame
+and Monte Carlo baseline solves.
+
 ## 0.7.5 (2026-12-12)
 
 The compilation and application of the PSF responses, local whitening and photometry use

@@ -66,6 +66,7 @@ from .photometry import (
     _nested_summary,
     _reference_exposures,
     _refuse_scene_only,
+    _resolve_transform,
     _science_index,
     _weighted_science_exposure,
     _weighted_science_exposures,
@@ -556,8 +557,9 @@ class NoiseEnsemble:
         r"""(N_MC, Nsamp) host array of the COMPLETE difference draws
         d^(s) = eta^(s) - B e^(s) -- the data prescription applied to
         the noise, R -> eps^(s), S -> eta^(s) (paper Sec. 5.7) -- zero
-        on masked pixels; with ``transform`` the delivered draws
-        V-bullet d^(s) (Eq. "delivered-difference" applied to noise).
+        on masked pixels. ``None`` and ``'identity'`` return native draws.
+        An explicit transform returns the delivered draws V-bullet d^(s)
+        (Eq. "delivered-difference" applied to noise).
         Every product of this class is a plain sample moment of these
         draws, for either construction (Sec. 5.7).
 
@@ -587,6 +589,8 @@ class NoiseEnsemble:
 
         `product_component` reports any fallback described in `NoiseEnsemble`.
         """
+        transform = _resolve_transform(
+            transform, "NoiseEnsemble.difference_draws", require_adjoint=False)
         d = self.science_draws(diff) - self.rendered(diff)
         if transform is not None:
             d = np.stack([np.asarray(transform.apply(row), float)
@@ -600,12 +604,11 @@ class NoiseEnsemble:
         product of paper Sec. 5.7: the sample second moment of the
         complete draws; NaN on masked pixels.
 
-        transform : optional `WhiteningTransform` V.  With it the map
-             describes the DELIVERED product V D, from the whitened
-             draws; in the background, where the scene-independent
-             component dominates, a value near 1 is expected for an
-             accurate whitening; this is a consistency check, the paper's
-             assessment is Sec. 6.2, Eq. 157 (`whitening.whitening_check`).
+        transform : ``None`` or ``'identity'`` for the native map, or an explicit
+             operator for the delivered map. With a `WhiteningTransform`,
+             expect variance near 1 where scene-independent noise dominates.
+             For the paper's whitening assessment see Sec. 6.2, Eq. 157
+             (`whitening.whitening_check`).
         return_component : True returns (map, component), the covariance
              the draws of this product describe (`product_component`).
         pixel_indices : optional 1-D flat science-pixel indices; returns
@@ -695,15 +698,15 @@ class NoiseEnsemble:
             Adopted shared-plane position(s); joint members default to their
             profiled position.
         omega : array-like or None, optional
-            Single frozen weight vector to evaluate (required when ``transform``
-            is given). Rescaled to unit response on the adopted template and
+            Single frozen weight vector to evaluate (required for an explicit
+            transform object). Rescaled to unit response on the adopted template and
             verified against full triplet calibration (non-finite, zero-response,
             or uncalibrated weights raise ``ValueError``). Native ``None``
             defaults to the ``Xi~``-metric template weight
             ``Xi~^{-1} T (T^H Xi~^{-1} T)^{-1} e_1``.
-        transform : object or None, optional
-            Optional transformation ``V`` with ``apply`` / ``adjoint`` (e.g.
-            `WhiteningTransform`). Contracts ``V d^(s)`` directly with
+        transform : object, 'identity', or None, optional
+            ``None`` and ``'identity'`` use the native baseline. An explicit
+            ``V`` with ``apply`` / ``adjoint`` contracts ``V d^(s)`` directly with
             ``omega`` and solves the output-space baseline
             ``tau^H (V Xi V^H)^+ tau`` by checked CG (solve records join
             ``solve_records`` and ``converged``).
@@ -755,6 +758,7 @@ class NoiseEnsemble:
         """
 
         _refuse_scene_only(diff, "NoiseEnsemble.flux_variance")
+        transform = _resolve_transform(transform, "NoiseEnsemble.flux_variance")
         if transform is not None and omega is None:
             raise ValueError(
                 "flux_variance(transform=V) needs omega, the delivered-frame weight "
@@ -834,15 +838,12 @@ class NoiseEnsemble:
 
         diffs  : list of DifferenceResult (same fit).
         omegas : list of calibrated flat weights, one per product.
-        transforms : optional list of one `WhiteningTransform` per
-                 product (entries may be None; a single transform is
-                 accepted only when every product belongs to the same
-                 science exposure, and refused otherwise: the adopted
-                 whitening is frozen per exposure) declaring that the
-                 corresponding weight lives in DELIVERED coordinates:
-                 that weight is contracted with the WHITENED draws
-                 V d^(s) of its product (the same statistic as pulling
-                 the weight back onto native draws, by
+        transforms : ``None`` or ``'identity'`` for native weights, or one
+                 transform per product (entries may also be ``None`` or
+                 ``'identity'``). A single operator can be shared only within
+                 one science exposure. Each delivered weight is contracted
+                 with its product's transformed draws ``V d^(s)`` (equivalent
+                 to pulling the weight back onto native draws by
                  Eq. "om-pullback-moments").
         return_component : True returns (matrix, component), the
                  covariance the draws of all the products describe
@@ -879,7 +880,10 @@ class NoiseEnsemble:
         for i, diff in enumerate(diffs):
             _refuse_scene_only(diff, f"NoiseEnsemble.flux_light_curve_covariance "
                                      f"(product {i})")
-        if transforms is None or not isinstance(transforms, (list, tuple)):
+        if isinstance(transforms, str):
+            transforms = _resolve_transform(
+                transforms, "NoiseEnsemble.flux_light_curve_covariance", require_adjoint=False)
+        if not isinstance(transforms, (list, tuple)):
             # one transform serves several products only when they are
             # products of ONE science exposure: the adopted whitening (and
             # the identity's output mask) is frozen per exposure, and
