@@ -1,4 +1,6 @@
 """Small, data-free checks of the CPU pipeline and example defaults."""
+import contextlib
+import io
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -7,6 +9,7 @@ import pytest
 from numpy.testing import assert_allclose
 
 import undula as u
+from undula._banner import _show_banner_once
 from undula.oracle import DenseJointOracle, DenseOracle, gaussian_transfer
 from undula.response import _numpy_uses_openblas
 
@@ -53,6 +56,10 @@ def test_dense_photometry(joint, ridge):
                     [flux, error, retention], rtol=1e-7)
     if not ridge:
         assert_allclose(measured.flux, 3.0, rtol=0, atol=1e-8)
+        if joint:
+            draws = u.draw_ensemble(model, 8, seed=76)
+            with pytest.raises(ValueError, match="protects only"):
+                draws.flux_variance(diff, x + [1.5, 0.0])
         return
 
     # Check both noise components, including the science cross terms in the joint fit.
@@ -89,25 +96,48 @@ def test_output_mask():
     science = u.ScienceExposure(image, grid, psf, noise, physical_noise=noise)
     diff = u.subtract(model, science)
     draws = u.draw_ensemble(model, 8, seed=76)
-    transform = u.IdentityTransform(valid=np.arange(64) != 27)
+    mask_27 = np.arange(64) != 27
+    transform = u.IdentityTransform(valid=mask_27)
     keep = native & transform.output_valid
+    raw = draws.difference_draws(diff, transform)
     variance = draws.variance_map(diff, transform)
     np.testing.assert_array_equal(np.isfinite(variance).ravel(), keep)
+    assert_allclose(variance.ravel()[keep], (raw[:, keep] ** 2).mean(axis=0))
     subset = draws.variance_map(diff, transform, pixel_indices=[26, 27, 28])
     assert_allclose(subset, [variance[3, 2], np.nan, np.nan])
     disk = draws.covariance_disk(diff, (3, 3), 1.1, transform)
     np.testing.assert_array_equal(disk.indices, [19, 26, 35])
-    assert_allclose(disk.block.diagonal(), variance.ravel()[disk.indices])
+    assert_allclose(disk.block, raw[:, disk.indices].T @ raw[:, disk.indices] / draws.n_mc)
+    with pytest.raises(ValueError, match="nonnegative"):
+        draws.covariance_disk(diff, (3, 3), -1.1, transform)
+
+    cov = u.PhysicalDifferenceCovariance(diff)
     details = {}
-    u.support_weight(diff, (3, 3), u.PhysicalDifferenceCovariance(diff),
-                     transform=transform, radius=10, details=details)
+    weight, _ = u.support_weight(diff, (3, 3), cov, transform=transform, radius=10, details=details)
     np.testing.assert_array_equal(details["support"], keep)
     assert details["npix"] == 62
+    triplet, _ = diff.template_columns((3, 3))
+    delivered_triplet = np.column_stack([transform.apply(triplet[:, j] * native) for j in range(3)])
+    assert_allclose(weight @ delivered_triplet, [1.0, 0.0, 0.0], atol=1e-9)
+
+    alias = SimpleNamespace(
+        name="identity",
+        output_valid=mask_27,
+        apply=lambda row: np.where(mask_27, row, 0.0),
+        adjoint=lambda row: np.where(mask_27, row, 0.0),
+    )
+    alias_details = {}
+    alias_weight, _ = u.support_weight(diff, (3, 3), cov, transform=alias, radius=10,
+                                       details=alias_details)
+    assert alias_details["npix"] == 62 and alias_weight[27] == 0.0
 
     crop = SimpleNamespace(apply=lambda row: row[26:29], output_valid=native[26:29])
     assert_allclose(draws.variance_map(diff, crop), draws.variance_map(diff).ravel()[26:29])
     with pytest.raises(ValueError, match="science grid"):
         draws.covariance_disk(diff, (3, 3), 1.1, crop)
+    col_crop = SimpleNamespace(apply=lambda row: row[26:29, None], output_valid=native[26:29])
+    with pytest.raises(ValueError, match="flat vector"):
+        draws.variance_map(diff, col_crop)
 
 
 @pytest.mark.parametrize("name, expected", [("accelerate", False), ("scipy-openblas", True)])
@@ -122,5 +152,29 @@ def test_response_workers(monkeypatch):
     import undula_examples as examples
 
     monkeypatch.setattr(examples, "_available_cpus", lambda: 8)
+    if hasattr(u.response.os, "sched_getaffinity"):
+        monkeypatch.setattr(u.response.os, "sched_getaffinity", lambda _: set(range(8)))
+    monkeypatch.setattr(u.response.os, "cpu_count", lambda: 8)
+    monkeypatch.setenv("OPENBLAS_NUM_THREADS", "1")
     monkeypatch.setenv("UNDULA_CPU_THREADS", "1")
     assert examples._response_workers(False, 8) == 1
+    monkeypatch.setenv("UNDULA_CPU_THREADS", "4")
+    assert examples._response_workers(False, 8) == 4
+
+
+def test_banner_and_product_selection(monkeypatch, tmp_path):
+    monkeypatch.setattr("undula._banner._shown", False)
+    monkeypatch.setattr("undula._banner._enabled", True)
+    monkeypatch.setenv("UNDULA_BANNER", "1")
+    buf = io.StringIO()
+    with contextlib.redirect_stderr(buf):
+        _show_banner_once()
+    assert f"UNDULA v{u.__version__} " in buf.getvalue()
+
+    pytest.importorskip("astropy")
+    from undula.io.level2 import read_products, write_products
+
+    planes = {"science": np.ones((4, 4)), "mask": np.zeros((4, 4), dtype="int16")}
+    write_products(tmp_path, planes, select=iter(["science", "mask"]))
+    arrays, _, _ = read_products(tmp_path)
+    assert set(arrays) == {"science", "mask"}

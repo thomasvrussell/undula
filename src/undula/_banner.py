@@ -44,7 +44,10 @@ def _show_banner_once():
         if _shown or not _enabled or sys.stderr is None:
             return
         try:
+            from . import __version__
+
             banner = files("undula").joinpath("banner.txt").read_text(encoding="utf-8")
+            banner = banner.replace("{version}", __version__)
             encoding = getattr(sys.stderr, "encoding", None)
             if encoding:
                 try:

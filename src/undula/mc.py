@@ -66,6 +66,7 @@ from .photometry import (
     _nested_summary,
     _reference_exposures,
     _refuse_scene_only,
+    _require_protected_joint_position,
     _resolve_transform,
     _science_index,
     _weighted_science_exposure,
@@ -609,6 +610,8 @@ class NoiseEnsemble:
         if transform is not None:
             d = np.stack([np.asarray(transform.apply(row), float)
                           for row in d])
+            if d.ndim != 2:
+                raise ValueError("transform.apply must return a flat vector per draw")
         return d
 
     # -- products ---------------------------------------------------------
@@ -687,6 +690,9 @@ class NoiseEnsemble:
 
         The block's ``component`` records any fallback described in `NoiseEnsemble`.
         """
+        radius = float(radius)
+        if not np.isfinite(radius) or radius < 0:
+            raise ValueError("radius must be finite and nonnegative")
         d = self.difference_draws(diff, transform=transform)
         valid = _map_valid(diff, transform, d.shape[1], require_grid=True)
         sel, _, _ = _disk_indices(diff, center, radius, valid)
@@ -715,7 +721,8 @@ class NoiseEnsemble:
             joint member.
         positions : array-like or None, optional
             Adopted shared-plane position(s); joint members default to their
-            profiled position.
+            profiled position. Other positions require a new joint fit
+            protecting them.
         omega : array-like or None, optional
             Single frozen weight vector to evaluate (required for an explicit
             transform object). Rescaled to unit response on the adopted template and
@@ -792,6 +799,7 @@ class NoiseEnsemble:
                                  "exposure is a joint-fit member")
             positions = diff.x_adopted
         pos = np.atleast_2d(np.asarray(positions, float))
+        _require_protected_joint_position(diff, pos, "NoiseEnsemble.flux_variance")
         var = np.empty(pos.shape[0])
         zeta = np.empty(pos.shape[0])
         inv_b = np.where(valid, 1.0 / np.where(valid, xi_b, 1.0), 0.0)

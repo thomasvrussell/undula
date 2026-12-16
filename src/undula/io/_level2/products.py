@@ -149,7 +149,8 @@ def write_products(
 
     os.makedirs(out_dir, exist_ok=True)
     written = []
-    names = list(products) if select is None else [n for n in products if n in set(select)]
+    selected = None if select is None else set(select)
+    names = [n for n in products if selected is None or n in selected]
     for name in names:
         val = products[name]
         arr, hdr = val if isinstance(val, tuple) else (val, header)

@@ -2168,7 +2168,11 @@ def _resolve_transform(transform, where, science_valid=None, *, require_adjoint=
     if not all(callable(getattr(transform, method, None)) for method in required):
         raise ValueError(f"{where}: transform must have {spec} (the prescribed V)")
     if science_valid is not None and getattr(transform, "name", None) == "identity":
-        keep = getattr(transform, "valid", None)
+        from .whitening import IdentityTransform
+
+        if type(transform) is not IdentityTransform:
+            return transform
+        keep = transform.valid
         if keep is None:
             return None
         keep = np.asarray(keep, bool).ravel()

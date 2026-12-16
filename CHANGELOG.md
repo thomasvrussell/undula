@@ -7,6 +7,9 @@ The estimator, local-stationary whitening, photometry and scientific results are
 - `NoiseEnsemble.variance_map` and `NoiseEnsemble.covariance_disk` now honor explicit
   `output_valid` masks, and `support_weight` excludes those masked pixels from
   `details["support"]` and `details["npix"]`.
+- `NoiseEnsemble.flux_variance` now rejects unprotected off-position queries on joint-fit
+  member exposures, `write_products` consumes one-shot `select` iterators once, and the
+  startup banner renders `undula.__version__` dynamically.
 - NumPy builds backed by Apple Accelerate are no longer misidentified as OpenBLAS, and the
   example PSF-response prebuilder respects `build_thread_count()`.
 - The four example notebooks now default to `BACKEND = "cpu"` (`128 × 128` tile) with
