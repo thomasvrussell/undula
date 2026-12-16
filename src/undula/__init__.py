@@ -31,10 +31,9 @@ Module Overview
 - ``operators``, ``solve``, ``reference``, ``joint`` :
   Matrix-free response/normal operators, preconditioned CG with refinement
   (``Q_{lam,k}``), and reference-only / joint scene fits.
-- ``difference``, ``detection``, ``whitening``, ``exact_whitening`` :
-  Native subtraction, complete-response detection scores, production
-  local-stationary whitening (Sec. 5.5, check in Sec. 6.2) / identity mode,
-  and exact Lanczos/dense whitening baselines (Secs. 3.5, 4.4).
+- ``difference``, ``detection``, ``whitening`` :
+  Native subtraction, complete-response detection scores, and
+  local-stationary whitening (Sec. 5.5, check in Sec. 6.2) or identity mode.
 - ``photometry``, ``mc``, ``diagnostics``, ``oracle`` :
   Matrix-free difference covariances (Sec. 5.4), covariance-aware photometry
   and S/N retention (Secs. 3.4, 4.3, 5.6), Monte Carlo noise propagation and
@@ -51,13 +50,12 @@ In ``Paper`` docstring blocks, the paper's bullet accent is written
 GalSim are optional or imported lazily).
 """
 
-__version__ = "0.7.5"
+__version__ = "0.7.6"
 
 from ._banner import set_banner_enabled
 from .detection import DetectionResult, score_map, score_positions
 from .diagnostics import build_scene_fit_operators, fitted_scene_bias, fitted_scene_bias_noise
 from .difference import DifferenceResult, ScienceExposure, subtract
-from .exact_whitening import WhitenedFrame, WhitenedStamp, whitened_frame, whitened_stamp
 from .geometry import AffineMapping, DistortedMapping, ExposureGeometry, WCSMapping
 from .joint import (
     JointSceneModel,
@@ -92,6 +90,7 @@ from .response import (
 )
 from .solve import ConvergenceError
 from .whitening import (
+    _REMOVED_EXACT_WHITENING,
     SCIENCE_SIDE_TRANSFORMATIONS,
     IdentityTransform,
     WhiteningTransform,
@@ -128,8 +127,6 @@ __all__ = [
     "SceneFitConfig",
     "ScienceExposure",
     "VaryingTransfer",
-    "WhitenedFrame",
-    "WhitenedStamp",
     "covariance_solve",
     "noise_absorption",
     "draw_ensemble",
@@ -150,8 +147,6 @@ __all__ = [
     "delivered_variance",
     "physical_flux_variance",
     "subtract",
-    "whitened_frame",
-    "whitened_stamp",
     "__version__",
     "build_scene_fit_operators", "fitted_scene_bias", "fitted_scene_bias_noise",
     "AffineMapping", "DistortedMapping", "WCSMapping",
@@ -181,6 +176,8 @@ _RENAMED = {
 
 
 def __getattr__(name):
+    if name in _REMOVED_EXACT_WHITENING:
+        raise AttributeError(f"undula.{name} {_REMOVED_EXACT_WHITENING[name]}")
     if name in _RENAMED:
         raise AttributeError(
             f"module 'undula' has no attribute {name!r}: "

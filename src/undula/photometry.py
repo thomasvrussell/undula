@@ -1934,10 +1934,10 @@ def covariance_solve(diff: DifferenceResult, values, tol=None,
     "practical-background-covariance" (used inside covariance-optimal
     photometry); with ``covariance='physical'`` at the physical
     Delta|_I of Eq. "cd" / "joint-cd" (`PhysicalDifferenceCovariance`,
-    maps read from the images).  It is NOT the Sec. 3.5
-    scene-independent whitening transformation V = C^{-1/2}, which
-    lives in ``undula.exact_whitening`` (exact) and ``undula.whitening`` (the
-    adopted approximation of Sec. 5.5).
+    maps read from the images).  This solve applies the inverse covariance.
+    Scene-independent whitening uses the inverse square root V = C^{-1/2}
+    (Sec. 3.5), approximated by `undula.whitening.WhiteningTransform`
+    (Sec. 5.5).
 
     STATUS: CERTIFICATION BASELINE, deprecated as a production path.
     Production freezes the computable weight of Sec. 5.6 (`support_weight`,

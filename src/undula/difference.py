@@ -19,12 +19,11 @@ prescribed V"; its scene-independent covariance is the script-C of
 Section 3.5, Eq. "practical-background-covariance", joint script-C_J
 of Eq. "joint-background-covariance" -- not the residual
 static-scene response C of Section 3.1), which keeps the science
-epoch's sharp PSF.  The prescribed V is applied downstream to form the
-delivered difference: the adopted whitening (``undula.whitening``;
-``undula.exact_whitening`` for the exact one) in the paper's flow, or V = I in
-the workflow's "identity" mode, where the native difference is the
-delivered one; the covariance-aware photometry (``undula.photometry``)
-carries the correlated noise.
+epoch's sharp PSF.  The paper's workflow applies the local-stationary
+whitening of Sec. 5.5 (``undula.whitening``) to form the delivered
+difference.  In "identity" mode V = I and the native difference is the
+delivered one.  The covariance-aware photometry (``undula.photometry``)
+accounts for the correlated noise in either mode.
 
 A `ScienceExposure` may carry a distinct transient response transfer
 (chromatic transients: the transient's SED differs from the host's),

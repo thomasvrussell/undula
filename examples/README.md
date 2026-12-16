@@ -1,9 +1,9 @@
-# UNDULA 0.7.5 examples
+# UNDULA 0.7.6 examples
 
 Four notebooks reproduce the four demonstrations of Hu et al. (2026), one
 each; `run_example.py` runs the same cases from the command line.
 
-The 2026-12-12 release uses the same data archives. The case settings include
+The 2026-12-15 release uses the same data archives. The case settings include
 the GPU transform limit of the paper runs. Set `UNDULA_GPU_MAX_TRANS=3` before
 starting a case to run the three pairs of a rank-five response together.
 
@@ -91,7 +91,7 @@ supernova's flux as an AB magnitude, its error and its S/N.
 
 ## What the cases give
 
-At 512 x 512 the default GPU NUFFT sub-batch in UNDULA 0.7.5 holds three
+Since UNDULA 0.7.5 the default GPU NUFFT sub-batch at 512 x 512 holds three
 transforms. On one NVIDIA A100 GPU each case reproduces the measurement of
 its supernova in the paper's run. On the CPU, on the 128 x 128 tile, each
 lands within about 0.01 σ of it.

@@ -1,8 +1,7 @@
 """Local-stationary whitening of paper Sec. 5.5 and its diagnostics.
 
-Implements the production local-stationary approximation to exact
-scene-independent whitening (cf. ``undula.photometry`` and
-``undula.exact_whitening``). Within overlapping windows, the background
+Implements the local-stationary approximation to scene-independent
+whitening (Secs. 3.5 and 4.4). Within overlapping windows, the background
 covariance ``C`` (Eq. "practical-background-covariance"; ``C_J`` for a joint
 member, Eq. "joint-background-covariance") is treated as stationary with
 window kernels ``varrho_n`` sampled deterministically from exact covariance
@@ -59,7 +58,6 @@ from copy import copy
 import numpy as np
 
 from .difference import DifferenceResult
-from .exact_whitening import _scene_independent_covariance
 from .operators import _cpu_map
 from .reference import _to_host
 
@@ -148,6 +146,25 @@ class RangeConvergenceError(ValueError):
             "Review the recorded history and geometry or explicitly raise the "
             "re-probe budget; no unsettled automatic kernels were accepted."
         )
+
+
+def _scene_independent_covariance(diff, covariance, tol, maxiter, where):
+    """The action of the scene-independent covariance C of the native
+    difference (Eq. "practical-background-covariance"; joint member C_J,
+    Eq. "joint-background-covariance") for the whitening routes, which are
+    built from C only (Eq. "practical-background-whitening").
+
+    ``covariance`` must be 'scene-independent'; 'physical' is refused
+    (the whitening and its Sec. 6.2 check concern only the
+    scene-independent component)."""
+    if covariance != SCENE_INDEPENDENT:
+        raise ValueError(
+            f"{where}: covariance={covariance!r}; the whitening routes use the "
+            "scene-independent covariance C of the native difference only "
+            "(paper Eq. 'practical-background-whitening'), "
+            "covariance='scene-independent'")
+    from .photometry import get_covariance
+    return get_covariance(diff, SCENE_INDEPENDENT, tol, maxiter)
 
 
 def _component_name(component):
@@ -2393,10 +2410,9 @@ def delivered_difference(diff: DifferenceResult, kernels: WindowKernels = None,
     Requires the scene-independent component: the paper's whitening
     V = C^{-1/2} (Eq. "practical-background-whitening") is built from
     the scene-INDEPENDENT covariance only; a physical-mode kernel set is
-    refused.  Returns (ny, nx) with NaN on masked pixels.  The exact
-    stamp product (``undula.exact_whitening.whitened_stamp``) is the
-    certification baseline for this approximation, and
-    `whitening_residual` its check (Sec. 6.2).  ``allow_ensemble`` as in
+    refused.  Returns (ny, nx) with NaN on masked pixels.
+    `whitening_residual` checks the approximation against the original
+    covariance action (Sec. 6.2).  ``allow_ensemble`` as in
     `WhiteningTransform` (validation of the ensemble estimator only).
 
     Paper
@@ -2923,20 +2939,21 @@ def whitening_check(diff: DifferenceResult, transform, kernels: WindowKernels = 
 # removed names: no object remains; looking one up raises AttributeError
 # with a pointer to its replacement
 
+_REMOVED_EXACT_WHITENING = dict.fromkeys(
+    ("WhitenedFrame", "WhitenedStamp", "whitened_frame", "whitened_stamp"),
+    "was removed in 0.7.6. Use WhiteningTransform or delivered_difference "
+    "for local-stationary whitening.",
+)
+
 _REMOVED = {
-    "matched_filter_weight": "the paper's photometric weight is "
+    **_REMOVED_EXACT_WHITENING,
+    "matched_filter_weight": "was removed. The paper's photometric weight is "
                              "undula.photometry.support_weight (Sec. 5.6)",
-    "weight_certificate": "check the exact flux variance with the Monte "
+    "weight_certificate": "was removed. Check the exact flux variance with the Monte "
                           "Carlo flux variance (NoiseEnsemble.flux_variance)",
-    "measure_local_covariance": "the ensemble-measured covariance is a validation helper, "
-                         "an internal test helper (ensemble_covariance.py)",
+    "measure_local_covariance": "was removed. Use sample_window_kernels to build "
+                                "whitening kernels from covariance columns.",
 }
-
-
-# module renamed from undula.local_stationary_whitening; the exact
-# products live in undula.exact_whitening
-
-_MOVED_TO_EXACT = ("WhitenedFrame", "WhitenedStamp", "whitened_frame", "whitened_stamp")
 
 _RENAMED = {
     "whitened_image": "delivered_difference",
@@ -2947,12 +2964,7 @@ _RENAMED = {
 
 def __getattr__(name):
     if name in _REMOVED:
-        raise AttributeError(f"undula.whitening.{name} (formerly "
-                             f"undula.local_stationary_whitening.{name}) was removed: "
-                             f"{_REMOVED[name]}")
-    if name in _MOVED_TO_EXACT:
-        raise AttributeError(f"undula.whitening.{name} is the exact whitening, which moved to "
-                             f"undula.exact_whitening.{name}")
+        raise AttributeError(f"undula.whitening.{name} {_REMOVED[name]}")
     if name in _RENAMED:
         raise AttributeError(
             f"undula.whitening.{name} was renamed to undula.whitening.{_RENAMED[name]}"

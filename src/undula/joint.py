@@ -23,8 +23,8 @@ S4, S6; Eqs. "static-matrix-free-action", "joint-ridged-normal-matrix",
 "joint-refinement", "joint-solution-map") deliver ``f-hat_J = Q_J rho_J``
 (Eqs. "joint-linear-reconstruction", "joint-reconstruction-maps",
 "joint-template-protection"). Because a science exposure enters its own
-difference directly and via the fit, ``undula.photometry`` and
-``undula.exact_whitening`` evaluate the two covariance cross terms
+difference directly and via the fit, ``undula.photometry`` evaluates
+the two covariance cross terms
 (Eqs. "joint-cd", "joint-cross-vector-c", "joint-cross-vector-b") using
 `JointSceneModel` and `WeightedScienceExposure`.
 

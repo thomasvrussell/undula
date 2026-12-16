@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.7.6 (2026-12-15)
+
+`undula.exact_whitening` was removed from the public package. The estimator,
+local-stationary whitening, photometry and scientific results are unchanged.
+
 ## 0.7.5 (2026-12-12)
 
 The compilation and application of the PSF responses, local whitening and photometry use
