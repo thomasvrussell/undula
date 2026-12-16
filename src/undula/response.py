@@ -2466,6 +2466,9 @@ def _numpy_uses_openblas() -> bool:
             cfg = buf.getvalue()
         except Exception:
             return False
+    if isinstance(cfg, dict) and "Build Dependencies" in cfg:
+        blas = (cfg.get("Build Dependencies") or {}).get("blas") or {}
+        return "openblas" in str(blas.get("name", "")).lower()
     return "openblas" in str(cfg).lower()
 
 

@@ -50,7 +50,7 @@ In ``Paper`` docstring blocks, the paper's bullet accent is written
 GalSim are optional or imported lazily).
 """
 
-__version__ = "0.7.6"
+__version__ = "0.7.7"
 
 from ._banner import set_banner_enabled
 from .detection import DetectionResult, score_map, score_positions

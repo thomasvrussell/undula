@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.7.7 (2026-12-17)
+
+The estimator, local-stationary whitening, photometry and scientific results are unchanged.
+
+- `NoiseEnsemble.variance_map` and `NoiseEnsemble.covariance_disk` now honor explicit
+  `output_valid` masks, and `support_weight` excludes those masked pixels from
+  `details["support"]` and `details["npix"]`.
+- NumPy builds backed by Apple Accelerate are no longer misidentified as OpenBLAS, and the
+  example PSF-response prebuilder respects `build_thread_count()`.
+- The four example notebooks now default to `BACKEND = "cpu"` (`128 × 128` tile) with
+  `OMP_NUM_THREADS=1` and `UNDULA_CPU_THREADS=8`, with refreshed CPU outputs.
+- Added data-free CPU regression tests to CI and updated the co-author list in `CITATION.cff`.
+
 ## 0.7.6 (2026-12-15)
 
 `undula.exact_whitening` was removed from the public package. The estimator,

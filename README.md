@@ -2,43 +2,29 @@
   <img src=".github/undula-banner.svg" alt="UNDULA logo" width="1440">
 </p>
 
-# UNDULA 0.7.6
+# UNDULA: Undersampled Native-pixel Differencing Using a Linear Algorithm
 
-**Undersampled Native-pixel Differencing Using a Linear Algorithm**
+**UNDULA** is an open-source Python package for bias-controlled difference imaging and transient photometry in undersampled space-based observations, such as **Roman WFI** and **JWST/NIRCam**. In this regime, subpixel-phase effects and aliasing break the assumptions of conventional difference-image analysis using image resampling and convolutional PSF matching, introducing systematic photometric biases. UNDULA instead models a latent static scene in a finite Fourier basis on a shared plane, fits it linearly across exposures through each exposure's own WCS and effective PSF (ePSF), and renders the fitted scene directly onto native science pixels for subtraction without resampling.
 
-UNDULA models the static sky in Fourier modes and fits each exposure through its
-own WCS and effective PSF. It implements both the **reference-only construction**
-and the **joint construction** of Hu et al. (2026), with covariance-aware
-photometry on the delivered difference image. No input pixel is resampled.
+The formulation accommodates arbitrary pointings, roll angles, field distortion, pixel masks, and spatially or temporally varying ePSFs. Depending on whether science exposures enter the static-scene fit, UNDULA provides two constructions: a **reference-only construction** fitted solely to transient-free exposures without a prior transient position, and a **joint construction** incorporating science exposures by projecting out the transient signal at a given position. From the propagated noise covariance, UNDULA produces locally whitened difference images and measures transient fluxes via covariance-aware linear photometry. It supports both calibrated FITS workflows (`undula.workflow`) and direct array inputs on macOS and Linux CPUs, with optional NVIDIA GPU acceleration for larger tiles.
 
-The matrix-free solver runs in double precision on an NVIDIA GPU, the route for
-real data. Roman WFI, JWST and other undersampled imaging motivate the
-framework.
+## Installation
 
-The [0.7.6 release](CHANGELOG.md) (2026-12-15) leaves the estimator, local
-whitening and photometry unchanged.
-
-## Install
-
-Use Python 3.10 or newer. From the repository root, set up the Roman CPU
-quickstart with
+UNDULA requires Python 3.10 or newer. To install from source on macOS or Linux (CPU):
 
 ```bash
-python -m venv .venv
-source .venv/bin/activate
-python -m pip install -e '.[fast,fits]'
-python -c "import undula; print(undula.__version__)"
+git clone https://github.com/thomasvrussell/undula.git
+cd undula
+pip install -e '.[fast,stpsf]'
 ```
 
-For all Roman and JWST examples, use `'.[fast,stpsf]'` on CPU or
-`'.[fast,gpu,stpsf]'` on an NVIDIA GPU with CUDA 12. Add
-`python -m pip install matplotlib jupyter` for plots and notebooks.
+Optional dependencies:
+* Notebooks and plotting: `pip install matplotlib jupyter`
+* NVIDIA GPU acceleration (CUDA 12): `pip install -e '.[fast,gpu,stpsf]'`
 
-With cached exposure responses, the 512 × 512 core run takes 50–96 s on
-one A100 GPU. The delivered difference image is ready after 20–41 s,
-before photometry (Hu et al. 2026, Sec. 9.1, Figure 6b).
+## Quickstart and Tutorials
 
-## Examples
+Download the simulated Roman WFI F106 reference-only dataset and run it on the CPU (~1–2 minutes on a laptop, ~3 GB memory):
 
 ```bash
 mkdir -p examples/data
@@ -47,19 +33,24 @@ curl -fL https://github.com/thomasvrussell/undula-data/releases/download/v1.0.0/
 python examples/run_example.py roman_reference_only
 ```
 
-This quickstart runs the paper's Roman reference-only demonstration, with all
-its exposures, on a CPU on a 128 × 128 tile (no GPU required; ~3 GB of memory).
-Four notebooks in `examples/` walk through the main Roman and JWST
-reference-only and joint demonstrations. They draw the corresponding UNDULA
-rows of Figures 3 and 5 and show full-field, whitening and Monte Carlo
-diagnostics. See [examples/README.md](examples/README.md) for data, results
-and the fifth paper benchmark, Roman reference-only with one reference.
+Four Jupyter notebooks in [`examples/`](examples/README.md) cover the Roman WFI and JWST/NIRCam demonstrations from the paper:
+* `roman_reference_only.ipynb`: Simulated Roman WFI F106 subtraction and photometry with multiple references.
+* `roman_joint.ipynb`: Simulated Roman WFI F106 joint construction with a single reference and multiple science epochs.
+* `jwst_reference_only.ipynb`: JWST/NIRCam F090W subtraction and photometry of AT 2022aewf.
+* `jwst_joint.ipynb`: JWST/NIRCam F090W joint construction and photometry of SN 2023adto.
 
-## Author, citation and license
+See [examples/README.md](examples/README.md) for data download instructions and reference outputs.
 
-UNDULA is developed by **Lei Hu**. If you use it, cite Hu et al. (2026),
-*Bias-Controlled Difference Imaging for Undersampled Space-Based Observations*.
-See [CITATION.cff](CITATION.cff) for citation metadata.
+## Contact and Citation
 
-Copyright © 2026 Lei Hu. Licensed under the
-[BSD 3-Clause License](LICENSE) (`BSD-3-Clause`).
+* **Author:** Lei Hu (`leihu@sas.upenn.edu` or `astroleihu@gmail.com`)
+
+If you use UNDULA in your research, please cite:
+
+> **Bias-Controlled Difference Imaging for Undersampled Space-Based Observations**, Lei Hu et al. (2026).
+
+Citation metadata are available in [CITATION.cff](CITATION.cff).
+
+## License
+
+Copyright © 2026 Lei Hu. Released under the [BSD 3-Clause License](LICENSE).

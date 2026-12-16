@@ -1448,6 +1448,12 @@ def support_weight(diff: DifferenceResult, x_adopted, covariance, transform=None
         radius = max(4.0, 1.5 * foot)
     radius = float(radius)
     support = (dist <= radius) & valid
+    output_valid = getattr(transform, "output_valid", None)
+    if output_valid is not None:
+        output_valid = np.asarray(_to_host(output_valid), bool).ravel()
+        if output_valid.size != support.size:
+            raise ValueError("transform output_valid must match the science grid")
+        support &= output_valid
     if not support.any():
         raise ValueError(f"empty support at {tuple(x_adopted)} with radius {radius}")
     sup_mask = support.astype(float)

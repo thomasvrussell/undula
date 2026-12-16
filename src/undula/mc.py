@@ -175,12 +175,26 @@ def _science_pieces(diff: DifferenceResult):
     return valid, xi_si, sci.geometry.positions
 
 
-def _disk_indices(diff, center, radius):
+def _map_valid(diff, transform, n_output, *, require_grid):
+    """Combine masks on the science grid, or use the mask of a flat output."""
+    valid, _, _ = _science_pieces(diff)
+    output = getattr(transform, "output_valid", None)
+    if output is not None:
+        output = np.asarray(_to_host(output), bool).ravel()
+        if output.size != n_output:
+            raise ValueError("transform output_valid must match the delivered draws")
+    if n_output != valid.size:
+        if require_grid or output is None:
+            raise ValueError("transform must preserve the science grid")
+        return output
+    return valid if output is None else valid & output
+
+
+def _disk_indices(diff, center, radius, valid):
     ny, nx = diff.shape
     cy, cx = float(center[1]), float(center[0])
     rr, cc = np.mgrid[0:ny, 0:nx]
     inside = (rr - cy) ** 2 + (cc - cx) ** 2 <= float(radius) ** 2
-    valid, _, _ = _science_pieces(diff)
     sel = np.flatnonzero(inside.ravel() & valid)
     if sel.size == 0:
         raise ValueError("no valid pixels inside the requested disk")
@@ -613,6 +627,8 @@ class NoiseEnsemble:
              the draws of this product describe (`product_component`).
         pixel_indices : optional 1-D flat science-pixel indices; returns
              only their variances, as a flat array (NaN on masked pixels).
+             A transform changing the output length must supply ``output_valid``
+             and returns a flat variance vector with ``pixel_indices=None``.
 
         Paper
         -----
@@ -628,18 +644,19 @@ class NoiseEnsemble:
 
         ``return_component=True`` reports any fallback described in `NoiseEnsemble`.
         """
-        valid, _, _ = _science_pieces(diff)
         if pixel_indices is not None:
             pixel_indices = np.asarray(pixel_indices)
             if (pixel_indices.ndim != 1 or pixel_indices.dtype.kind not in 'iu'
-                    or np.any(pixel_indices < 0) or np.any(pixel_indices >= valid.size)):
+                    or np.any(pixel_indices < 0)
+                    or np.any(pixel_indices >= diff.science_operator.nsamp)):
                 raise ValueError('pixel_indices must be valid flattened science-pixel indices')
         d = self.difference_draws(diff, transform=transform)
+        valid = _map_valid(diff, transform, d.shape[1], require_grid=pixel_indices is not None)
         if pixel_indices is not None:
             d, valid = np.ascontiguousarray(d[:, pixel_indices]), valid[pixel_indices]
         var = (d * d).mean(axis=0)
         out = np.where(valid, var, np.nan)
-        if pixel_indices is None:
+        if pixel_indices is None and out.size == diff.science_operator.nsamp:
             out = out.reshape(diff.shape)
         if return_component:
             return out, self.product_component(diff)
@@ -670,8 +687,10 @@ class NoiseEnsemble:
 
         The block's ``component`` records any fallback described in `NoiseEnsemble`.
         """
-        sel, _, _ = _disk_indices(diff, center, radius)
-        d = self.difference_draws(diff, transform=transform)[:, sel]
+        d = self.difference_draws(diff, transform=transform)
+        valid = _map_valid(diff, transform, d.shape[1], require_grid=True)
+        sel, _, _ = _disk_indices(diff, center, radius, valid)
+        d = d[:, sel]
         block = d.T @ d / self.n_mc
         return CovarianceDisk(block, sel, tuple(center), float(radius),
                               component=self.product_component(diff))

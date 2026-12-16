@@ -141,8 +141,9 @@ def _response_workers(gpu, n_jobs, cap=8):
     peak memory no longer grows with their number: on an 8-core machine the CPU examples peak at
     about 3.2 to 4.1 GB (down from 4 to 6 GB in 0.7.3).
     """
-    n_jobs = max(1, int(n_jobs))
-    return max(1, min(int(cap), _available_cpus(), n_jobs))
+    from undula.response import build_thread_count
+
+    return max(1, min(int(cap), _available_cpus(), build_thread_count(), int(n_jobs)))
 
 
 class parallel_psf_workflow:
