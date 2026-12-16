@@ -1,31 +1,25 @@
 """Complete-response detection scores on the delivered difference.
 
-A detection map is samples of one function of source position. At each
-floating position we render the actual native source response, propagate it
-through the SAME frozen difference construction and science transform as the
-data, and correlate that delivered response with the delivered data. The
-coordinate is the WCS source coordinate, not the response's measured centroid.
-An asymmetric or signed response is never recentered, clipped, or normalized
-by its finite-array sum.
+At each floating WCS source position, render the native response and pass
+it through the same frozen difference construction and science transform
+as the data. Correlate the delivered response with the delivered image
+and divide by the propagated standard deviation of that weighted sum.
+Keep the source coordinate and the full signed response, including any
+asymmetry. Never recenter, clip or normalize by the finite-array sum.
 
-The reported score divides that weighted sum by its own propagated noise
-standard deviation. Whitening does not license replacing the covariance by
-the identity: physical source/host noise and residual correlations remain in
-the declared covariance action. This is a matched-response display statistic,
-not the covariance-optimal triplet flux estimator of photometry.measure_flux.
+Whitening can leave physical source and host noise and residual correlations.
+Use the declared covariance action for the score. This display statistic
+is distinct from the covariance-optimal triplet estimator in `measure_flux`.
 
-For a fixed candidate and an unbiased Gaussian null, a score of five means
-five null standard deviations. A maximum found by searching positions has a
-different null distribution. Static-scene residuals, response error, and
-noise-model error can also create high scores. This module does not attach
-a full-search false-alarm probability or infer a source's existence.
+For a fixed candidate under an unbiased Gaussian null, five means five
+null standard deviations. A search maximum has a different distribution.
+Static residuals and response or noise-model errors can raise the score.
+No full-search false-alarm probability or source classification is implied.
 
-The implementation is exact for the adopted finite response, covariance,
-frozen solution map, and numerical solve tolerances. It does not use a local
-stationarity approximation or Fourier-shift one undersampled template to
-invent other source phases. The cost is one covariance action per distinct
-candidate, plus a response solve for a member of a joint fit. Use arbitrary
-positions for bounded inspections; dense maps can be expensive.
+Each distinct candidate costs one covariance action and, for a joint member,
+a response solve. The score uses the adopted finite response and covariance
+to solve tolerance, without a local stationarity approximation to the score
+or Fourier shifts of an undersampled template. Dense maps can be expensive.
 
 Beta, beyond the paper: the paper defines no detection statistic (its
 Figure 5 (fig:jwst-difference) 'PSF-filtered diff.' is a separate matched

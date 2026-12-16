@@ -1,45 +1,26 @@
 """NUFFT backends between the mode grid and arbitrary plane positions.
 
-The matrix-free actions of the paper (Sec. 5.2) need exactly two
-primitives per exposure:
+The matrix-free actions of Sec. 5.2 use a forward and an adjoint transform.
 
-* type 2 (forward):  mode grid ``coeff`` (side, side), k in
-  -kmax..kmax per axis  ->
-  values at the exposure's sample positions, with the positive-sign
-  phase e^{+2 pi i nu_k . x} -- the paper's N_2
-  (Eq. "static-forward-nufft-action");
-* type 1 (adjoint):  sample values -> mode grid, the exact adjoint of
-  type 2 (negative-sign phase e^{-2 pi i nu_k . x}, no density
-  compensation) -- the paper's N_1
-  (Eq. "static-adjoint-nufft-action").
+* Type 2 (N_2) evaluates the mode grid ``coeff`` at exposure positions with
+  phase e^{+2 pi i nu_k . x} (Eq. "static-forward-nufft-action").
+* Type 1 (N_1) maps samples back to the grid with phase e^{-2 pi i nu_k . x}
+  and no density compensation (Eq. "static-adjoint-nufft-action"). It is
+  the adjoint of type 2. A direct DFT and the inner-product identity check
+  both conventions to numerical precision.
 
-Three interchangeable implementations:
+The grid has shape (side, side), with k in -kmax..kmax on each axis.
+Axis 0 pairs with y and axis 1 with x, as in `undula.modes`. Both engines
+store host ``positions`` of shape (Ns, 2), wrapped modulo L, and ``accuracy``.
 
-`FinufftNufft2D`  -- FINUFFT (CPU) / cuFINUFFT (GPU) through persistent
-                     plans: positions set once at construction, execute
-                     per call.  Preferred when installed.
-`GriddingNufft2D` -- self-contained Gaussian-kernel gridding
-                     (Dutt & Rokhlin 1993), accuracy ~1e-8 with the
-                     default parameters, pure numpy/cupy.  Keeps the
-                     package importable and testable without an optional
-                     NUFFT dependency.
-`make_nufft`      -- factory: 'auto' and 'finufft' require FINUFFT on
-                     CPU or cuFINUFFT on GPU; a missing engine raises.
-                     'gridding' explicitly selects the built-in engine.
-                     There is no automatic fallback.
+`make_nufft` requires FINUFFT on CPU or cuFINUFFT on GPU for both ``'auto'``
+and ``'finufft'``. `FinufftNufft2D` sets positions once on persistent plans
+and records the requested tolerance. A missing engine raises ``ImportError``.
+Select ``'gridding'`` explicitly for `GriddingNufft2D`, the built-in NumPy/CuPy
+Gaussian gridding scheme (Dutt & Rokhlin 1993, default accuracy ~1e-8).
 
-Both classes store ``positions`` (host-side (Ns, 2), wrapped mod L) so
-downstream code never reconstructs positions from internals, and
-``accuracy`` (the requested FINUFFT tolerance, or the gridding scheme's
-~1e-8): Sections 2-6 fix no NUFFT accuracy, so it is recorded with every
-operator. Mode-grid axis 0 pairs with y and axis 1 with x, matching
-``undula.modes``. A direct DFT provides a reference for comparing the
-backends. The forward and adjoint transforms must satisfy the same
-inner-product identity to roundoff.
-
-`type1_sum` is the one-off type-1 sum the exact kernel transport of
-``undula.response`` evaluates per build node (Eq.
-"static-centered-transfer" through the full map).
+`type1_sum` evaluates the one-off type-1 sum per build node for full-map
+kernel transport in `undula.response` (Eq. "static-centered-transfer").
 """
 from __future__ import annotations
 
@@ -156,9 +137,8 @@ class GriddingNufft2D:
       type1        the type-1 NUFFT \mathsf N_1 of the adjoint actions
                    Eq. 113 (eq:static-adjoint-nufft-action),
                    Eq. 115 (eq:science-adjoint-nufft-action)
-    Beyond the paper: the gridding parameters (``sigma``, ``m``, ``tau``) and its
-      accuracy of about 1e-8 (``accuracy``): the NUFFT tolerance, which
-      Sec. 5.2 (sec:response-actions) does not fix.
+
+    Default ``sigma``, ``m`` and ``tau`` give about 1e-8 relative accuracy.
     """
 
     def __init__(self, L, kmax, points, sigma=2.0, m=20, tau=1.4, xp=None):
@@ -402,10 +382,9 @@ class FinufftNufft2D:
       type1        the type-1 NUFFT \mathsf N_1 of the adjoint actions
                    Eq. 113 (eq:static-adjoint-nufft-action),
                    Eq. 115 (eq:science-adjoint-nufft-action)
-    Beyond the paper: ``eps`` (the NUFFT tolerance, which
-      Sec. 5.2 (sec:response-actions) does not fix; recorded as ``accuracy``),
-      ``dtype`` (complex128 only), ``upsampfac``,
-      ``nthreads`` and ``plan_opts``.
+
+    ``accuracy`` records the tolerance ``eps``. Plans use complex128 and accept
+    ``upsampfac``, ``nthreads`` and ``plan_opts``.
     """
 
     def __init__(self, L, kmax, points, xp=None, eps=1e-9, nthreads=1,
@@ -718,9 +697,8 @@ def make_nufft(L, kmax, points, xp=None, backend="auto", eps=1e-9,
                    forward and adjoint actions
                    Eq. 112 (eq:static-forward-nufft-action),
                    Eq. 113 (eq:static-adjoint-nufft-action)
-    Beyond the paper: ``backend`` and the NUFFT tolerance (``eps``; the built-in
-      gridding engine, ``backend='gridding'``, about 1e-8), which
-      Sec. 5.2 (sec:response-actions) does not fix.
+
+    ``eps`` controls FINUFFT accuracy. Default gridding accuracy is about 1e-8.
     """
     if np.dtype(dtype) != np.dtype('complex128'):
         raise ValueError('only complex128 double-precision NUFFTs are supported')
@@ -815,8 +793,8 @@ def type1_sum(L, kmax, points, strengths, *, isign=+1, eps=1e-12,
                    1/Omega_geo,i of Sec. 2.1)   Eq. 4 (eq:kernel-transport)
       returns      with isign = +1, the centered transfer function W_{i\alpha} of that
                    node on the mode grid   Eq. 108 (eq:static-centered-transfer)
-    Beyond the paper: the tolerance ``eps`` (1e-12 for the node evaluation,
-      ``undula.response.TRANSFER_NUFFT_EPS``), which the paper does not fix.
+
+    Node evaluation uses ``eps=1e-12`` (``undula.response.TRANSFER_NUFFT_EPS``).
     """
     if device not in ("cpu", "gpu", "auto"):
         raise ValueError(f"device {device!r} not in ('cpu', 'gpu', 'auto')")

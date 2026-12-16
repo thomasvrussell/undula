@@ -281,20 +281,18 @@ EFFECTIVE_PSF_PAD_MIN = 2.0
 
 
 def effective_psf(stamp, oversample, charge_diffusion=None, *, pad=None) -> np.ndarray:
-    r"""Convert an optics-only PSF stamp into an EFFECTIVE PSF stamp.
+    r"""Integrate an optical PSF stamp over the native pixel window.
 
-    Explicit pre-processing utility: the UNDULA transfer builders below
-    assume their input stamp already IS the effective PSF (pixel
-    integration and detector charge diffusion included, as in empirical
-    Anderson-King / photutils ePSFs -- which, however, store oversample^2
-    times UNDULA's stamp normalization; see the ePSF convention rule in
-    ``undula.io._level2.stamps`` (block comment 'ePSF models')).  Raw
-    oversampled optical PSFs (e.g. STPSF/WebbPSF calc_psf OVERSAMP /
-    OVERDIST output) are NOT effective PSFs. Supported NIRCam OVERDIST
-    must use prepare_stpsf_overdist first: it converts angular density
-    pointwise before calling this native-box integrator. STPSF psf_grid files
-    are already pixel-integrated (STPSF applies its own native-pixel box) and
-    must NOT pass through it.
+    Transfer builders expect effective PSFs with pixel integration and
+    detector effects already included. Empirical Anderson-King / photutils
+    ePSFs use oversample^2 times UNDULA's stamp normalization (see the
+    ePSF convention in `undula.io._level2.stamps`).
+
+    Raw STPSF/WebbPSF ``calc_psf`` OVERSAMP and OVERDIST stamps still need
+    instrument-specific preparation. For NIRCam OVERDIST, use
+    `prepare_stpsf_overdist`, which converts angular density pointwise
+    before calling this integrator. STPSF ``psf_grid`` files already include
+    the pixel window and must skip this step.
 
     stamp            : 2-d detector-coordinate optical profile. This linear
                        operation preserves whatever amplitude/weight convention
@@ -302,29 +300,24 @@ def effective_psf(stamp, oversample, charge_diffusion=None, *, pad=None) -> np.n
     oversample       : positive finite scalar or (x, y) sample rates
                        per native detector pixel. Array storage is [y, x].
     charge_diffusion : optional Gaussian charge-diffusion sigma in
-                       NATIVE pixels, applied after pixel integration.
-    pad              : zero samples added on every side before the
-                       convolution; default the reach of the windows,
+                       native pixels, applied after pixel integration.
+    pad              : nonnegative integer or (x, y) pair of fine samples
+                       added on each side. The default on each axis is
                        ceil(oversample x max(2, 0.5 + 6 charge_diffusion)),
-                       i.e. at least two native pixels.
+                       at least two native pixels.
 
-    Returns the LINEAR convolution: the stamp is zero-padded by ``pad``
-    samples on every side and the whole padded array is returned, shape
-    (ny + 2 pad, nx + 2 pad), with the SAME geometric centre (so an origin
-    given as an offset from the array centre is unchanged; an origin given
-    in the input's 0-based coordinates moves by ``pad``).  The light the
-    pixel box moves beyond the stamp's edge stays in the padding instead of
-    wrapping around at the opposite edge.  Both
-    convolutions are applied in the Fourier domain of the padded fine grid
-    (zero-phase, no even-box centering shift): the native-pixel top-hat
-    becomes sinc(nu_x) sinc(nu_y) and the diffusion a Gaussian factor.
-    Both windows equal one at zero frequency, so the sum of the returned
-    array equals the stamp sum to rounding, and the stamp's normalization
-    is kept (no renormalization happens here).  The
-    sampled box has slowly decaying tails; with the default pad the result
-    agrees with a pad of a whole stamp width to 6e-10 of the peak on an
-    STPSF NIRCam F090W stamp of 101 native px at oversampling 4 (the
-    circular convolution: 2.7e-6), and to 1e-6 on a 41-px stamp.
+    Returns the full padded convolution of shape (ny + 2 py, nx + 2 px).
+    The centre-relative origin is unchanged. In zero-based input coordinates
+    the origin moves by (px, py). Padding retains light spread past the
+    input edges and limits wraparound.
+
+    On the padded Fourier grid the native box contributes sinc(nu_x) sinc(nu_y)
+    and diffusion contributes a Gaussian. Both factors have zero phase
+    (no even-box shift) and unit DC, preserving the sum to rounding without
+    renormalization. The sampled box has long tails. For an STPSF NIRCam
+    F090W stamp 101 native pixels wide at oversampling 4, the default padding
+    agreed with a full stamp width of padding to 6e-10 of peak (unpadded
+    circular convolution, 2.7e-6). Agreement was 1e-6 for a 41-pixel stamp.
 
     Paper
     -----

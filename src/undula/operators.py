@@ -1,69 +1,49 @@
 """Matrix-free response operators A, A^H and their exact diagonals.
 
-One `ResponseOperator` realizes the response map of one exposure
-(paper Sec. 5.1, Eqs. "static-centered-transfer" /
-"static-transfer-compression"; the science B and transient B-ring maps
-use the same class): forward
+`ResponseOperator` applies one exposure's reference response A, science
+response B or transient response B-ring (Sec. 5.1, Eqs. "static-centered-transfer"
+and "static-transfer-compression"). For a trial grid ``coeff`` (h^alpha in
+Eq. "static-matrix-free-action", ``coeffs`` for a batch), the forward action is
+
     (A coeff)[i] = sum_r z_i^r sum_k (calW_r band coeff)[k]
-                   e^{+2 pi i nu_k . x_i}
-(r_{W,a} = 1, z = 1 on the rank-1 path: a constant transfer on an affine
-geometry with no distinct receiving area; see 'Which profile factor'
-below) via one type-2 NUFFT per
-expansion term (Eq. "static-forward-nufft-action"; Table 1 action R1,
-R3 on a science exposure), and its exact adjoint via type-1 NUFFTs
-(Eq. "static-adjoint-nufft-action"; action R2, R4 on a science
-exposure; the Sigma~^{-1} weighting of Eq. "static-matrix-free-action"
-is a separate pixel-space step).
-Attributes follow the paper: ``Ws`` holds the SVD basis grids calW^(a)_r
-(the paper's SCRIPT W of Eq. "static-transfer-compression"; the plain
-W_{i alpha} is the uncompressed centered transfer) and ``Z`` the
-interpolated coefficients z_i^r.
+                   e^{+2 pi i nu_k . x_i}.
 
-Which profile factor: a constant transfer on an AFFINE geometry with no
-distinct receiving-area divisor keeps the rank-1 path, W = func(J^T nu)
-on one grid, bit for bit (the exact transport reduces to it there); every
-other case -- explicit receiving angular areas, a model-based varying
-transfer (stamp grid: the ePSF interpolated at each sample's source
-position), or any transfer on a non-affine geometry -- is evaluated by the
-exact transport of ``undula.response`` at the build nodes and compressed
-by the paper's SVD (Eq. "static-transfer-compression"), with its rank,
-truncation and interpolation-error estimate in ``transfer_record``.  A
-func-only transfer on a non-affine geometry raises.  The transfer is first
-made consistent with the geometry's WCS type (``response.consistent_transfer``:
-the declared PSF origin is placed when the types agree, the two numbers
-are required when they differ, and a
-missing one raises; the record is ``gauge_record``), and a
-transfer's band guards (out-of-band power beyond nu_c, plus the stamp
-oversampling condition for arrays, on every fiducial of a grid) are
-logged and recorded.  The NUFFT accuracy, which Sections 2-6 do not fix, is
-recorded (``nufft_accuracy``) and checked against the response's own
-approximation budget: a NUFFT looser than the transfer's SVD tolerance
-(the tolerance of Eq. "static-transfer-compression", default 1e-4) would
-dominate the paper's approximation of the response, and warns.  Per-pixel
-GLS weights w~_i -- the diagonal of
-Sigma~^{-1} (the diagonal specialization of the scene-independent
-covariance of Eq. "gls-normal-equation", which weights the fit), zero on
-masked pixels (from `undula.noise.DiagonalNoise`) -- enter only
-the weighted adjoint and the Gram diagonal; the forward model is
-weight-free, exactly as in the paper's normal equations
-H = A^H Sigma~^{-1} A (Eq. "gls-normal-equation").
+Each expansion term uses a type-2 NUFFT (Eq. "static-forward-nufft-action",
+Table 1 R1/R3). The adjoint uses type 1 (Eq. "static-adjoint-nufft-action",
+R2/R4). ``Ws`` holds the SVD basis grids calW^(a)_r and ``Z`` the interpolated
+coefficients z_i^r. W_{i alpha} denotes the uncompressed centered transfer.
 
-`NormalOperator` assembles the weighted normal operator of a reference
-set: H coeff = sum_a A_a^H Sigma~^{-1} A_a coeff (Eq. "gls-normal-equation",
-action Eq. "static-matrix-free-action", Table 1 action S1), its
-right-hand side rho = sum_a A_a^H Sigma~^{-1} R_a (Eq. "matfree-rhs"),
-computed once for all refinement rounds, and the exact
-operator diagonal used for both the Jacobi preconditioner diag(H_lambda)
-(Sec. 5.3) and the relative-ridge convention
+**Response construction.** A constant transfer on an affine geometry without a
+distinct receiving-area divisor reduces to one grid W = func(J^T nu),
+r_{W,a} = 1 and z = 1.
+For explicit receiving areas, varying profiles or non-affine geometry,
+`undula.response` transports the profile at build nodes and compresses it
+by SVD. A stamp grid supplies the ePSF at each sample's source position.
+A function-only transfer on a non-affine geometry raises.
+
+`response.consistent_transfer` validates alignment and returns the original
+transfer with ``gauge_record``. It leaves arrays, origins and WCS unchanged.
+Centroid-to-chief-ray offsets enter through the geometry. ``transfer_record``
+records rank, truncation and interpolation error. Band checks cover power
+beyond nu_c and array oversampling at each fiducial. A warning flags
+``nufft_accuracy`` looser than the SVD tolerance (default 1e-4).
+
+**Normal equations.** The forward model is unweighted. The weighted adjoint and Gram diagonal use
+w~_i, the diagonal of Sigma~^{-1}, zero on masked pixels (`undula.noise.DiagonalNoise`).
+`NormalOperator` assembles the reference normal operator and right-hand side
+(Eqs. "gls-normal-equation", "static-matrix-free-action" and "matfree-rhs",
+Table 1 S1):
+
+    H coeff = sum_a A_a^H Sigma~^{-1} A_a coeff,
+    rho = sum_a A_a^H Sigma~^{-1} R_a.
+
+All refinement rounds share rho. The exact diagonal supplies the Jacobi
+preconditioner diag(H_lambda) (Sec. 5.3) and the relative ridge convention
 lambda = ridge x mean(diag over the band).
 
-The trial coefficient grid passed to every apply/adjoint is called
-``coeff`` (``coeffs`` in the batched variants): it is the paper's trial
-vector h^alpha of Eq. "static-matrix-free-action".  (The paper's
-C_{p alpha}, the residual static-scene response VB(I - P) of Eq.
-"gls-residual-operator", is a different object: it is never formed --
-``SceneModel.residual_filter`` in ``undula.reference`` applies its
-(delta - P) factor and a rendering by this class supplies B.)
+The residual static-scene response C = VB(I - P) (Eq. "gls-residual-operator")
+is never formed. `SceneModel.residual_filter` applies delta - P and
+`ResponseOperator` supplies B.
 """
 from __future__ import annotations
 
@@ -406,13 +386,11 @@ class ResponseOperator:
       A_{j\beta}h^\beta \simeq \sum_{r=1}^{r_{W,a}} z_j{}^r\,\mathsf N_{2,j}^{(a,r)},
       \mathsf N_{2,j}^{(a,r)} := \sum_\beta \mathcal W^{(a)}_{r\beta}h^\beta
                                  \exp(2\pi\mathrm i\,\bm\nu_\beta\cdot\bm x_j)
-    Beyond the paper: ``eps`` and the NUFFT options (the tolerance, which
-      Sec. 5.2 (sec:response-actions) does not fix, is recorded in
-      ``nufft_accuracy`` and checked against the transfer's SVD tolerance);
-      ``dtype`` (complex128 only);
-      ``gauge_record``; ``transfer_record`` (the
-      build diagnostics); ``stream`` (GPU scheduling); ``real_structure`` (the
-      packed real-structure route).
+
+    ``nufft_accuracy`` records the NUFFT tolerance for comparison with the SVD
+    tolerance. ``dtype`` is complex128. ``gauge_record`` and ``transfer_record``
+    report alignment and build diagnostics. ``stream`` controls GPU scheduling
+    and ``real_structure`` selects packed actions.
     """
 
     def __init__(self, modes: ModeSet, geometry: ExposureGeometry, transfer,
@@ -429,8 +407,8 @@ class ResponseOperator:
                 raise ValueError("stream belongs to a different CuPy device")
         self.modes = modes
         self.geometry = geometry
-        # Align PSF origin with WCS type: place the declared origin for
-        # matching types, or require the offset; a missing offset raises.
+        # Validate alignment without moving the PSF origin. Geometry already
+        # carries any centroid-to-chief-ray offset.
         self.transfer_declared = transfer
         transfer, self.gauge_record = consistent_transfer(transfer, geometry)
         self.transfer = transfer
@@ -650,8 +628,6 @@ class ResponseOperator:
         from the transfer, so the copy applies the same matrix to the
         accuracy of the NUFFT (cuFINUFFT's spreading is not bitwise
         reproducible from one plan to another).
-
-        Beyond the paper: an execution option only (several GPUs).
         """
         cp = self.xp
         if cp is np:
@@ -1728,8 +1704,6 @@ class NormalOperator:
         use of an exposure's operator are unchanged.  The action equals
         the single-device one to the NUFFT accuracy, not bit for bit.
         Each copy holds its own NUFFT plans on its assigned device.
-
-        Beyond the paper: an execution option only.
         """
         self._split = _device_split(self.xp, self.operators, devices)
 

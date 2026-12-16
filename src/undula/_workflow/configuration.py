@@ -190,12 +190,12 @@ class WorkflowConfig:
     ra, dec : float
         Tile center on the sky in degrees.
     L, cutoff, ridge, refine, maxiter : numeric
-        Static-scene fit defaults: ``L=256`` (native science pixels),
-        ``cutoff=1.25`` (cycles per plane unit), relative ``ridge=0.004``
-        (scaled by the mean in-band diagonal of ``H``; paper reference-only
-        demonstrations in Secs. 7.2 and 8.2 use ``L=512, ridge=0.004, refine=1``,
-        and joint demonstrations use ``ridge=0.0063``), ``refine=1``, and
-        ``maxiter=3000``.
+        The fit defaults to ``L=256`` native science pixels, ``cutoff=1.25``
+        cycles per plane unit, ``ridge=0.004``, ``refine=1`` and ``maxiter=3000``.
+        The relative ridge multiplies the mean in-band diagonal of ``H``.
+        The demonstrations use ``L=512`` and ``refine=1`` with ``ridge=0.004``
+        for multiple references or ``ridge=0.0063`` for a single reference
+        (Table 3, Sec. 7.3 (sec:roman-tradeoff)).
     tol, mc_tol : float or None
         Fit and Monte Carlo solve tolerances (resolved into ``resolved_tol``
         and ``resolved_mc_tol``; replacing ``ridge`` recomputes defaults).
@@ -208,17 +208,19 @@ class WorkflowConfig:
     science_side_transformation : {'scene-independent-whitening', 'identity'}
         Science-side transformation ``V``. ``'scene-independent-whitening'``
         (default, mode 1) applies the frozen local-stationary whitener of
-        Sec. 5.5; ``'identity'`` (mode 2) sets ``V = I`` so the native
-        difference is the delivered difference.
+        Sec. 5.5. For native photometry (Sec. 9.1), ``'identity'`` (mode 2)
+        sets ``V = I`` so the native difference is the delivered difference.
     xi_c, window, window_min, xi_c_leakage, probe_spacing_ratio, beyond_range_share_max : numeric
-        Local-stationary whitening controls (Sec. 5.5; see
-        `sample_window_kernels`). With ``xi_c=None`` and ``window=None``,
-        ``xi_c`` is inferred from exact covariance columns via the
-        ``xi_c_leakage`` (default 1e-2) mass rule, batched probes stay at least
+        `sample_window_kernels` estimates the local kernels (Sec. 5.5) from
+        deterministic covariance probes, grouped by default (``probe_batching=True``)
+        under the finite-range assumption of Eq. 132 (eq:lag-truncation).
+        With ``xi_c=None`` and ``window=None``, the ``xi_c_leakage`` mass rule
+        (default 1e-2) sets ``xi_c``. Grouped probes stay at least
         ``max(int(probe_spacing_ratio * xi_c), 2 * xi_c + 2)`` pixels apart
-        (default ratio 2.5), and ``w = min(max(window_min, 4 * xi_c), max(ny, nx))``
-        with stride ``s = w - 2 * xi_c``. ``beyond_range_share_max`` sets the
-        warning limit on out-of-range column mass.
+        (default ratio 2.5). The automatic window side is
+        ``w = min(max(window_min, 4 * xi_c), max(ny, nx))`` with stride
+        ``s = w - 2 * xi_c``. ``beyond_range_share_max`` limits out-of-range
+        mass before a warning, measured within each cell for grouped probes.
     transient_exclusion_radius : float or None
         On joint-fit members, skips whitening probes within this Euclidean
         distance (shared-plane units, matching ``support_radius``) of
@@ -267,10 +269,11 @@ class WorkflowConfig:
         exclusion disk). The optional ``whitened_background_std`` product
         enables the same channel plus its legacy clipped-scatter summary.
     bias_cap, bias_cap_radius, n_mc, leverage_n_mc : options
-        Optional QC and Monte Carlo controls: ``bias_cap=False`` (when enabled,
-        ``bias_cap_radius=32`` samples 32 seeded positions in a local disk;
-        ``None`` sweeps the full tile), ``n_mc`` full-frame draws, and
-        ``leverage_n_mc=16`` on joint members.
+        ``bias_cap=False`` disables the point-source residual sweep. When enabled,
+        ``bias_cap_radius=None`` (default) samples the full tile. The JWST
+        example bundles set ``32.0`` for a local disk in native science pixels
+        with ``bias_cap_n_positions=32`` seeded samples. ``n_mc`` controls full-frame
+        draws and ``leverage_n_mc=16`` sets the joint leverage draw count.
     detection_spacing : float
         Positive finite complete-response detection grid step in native
         detector pixels (default 0.25).
@@ -285,7 +288,9 @@ class WorkflowConfig:
         adjoint, beyond the paper); ``bunit`` sets the surface-brightness unit
         (default ``'MJy/sr'``, the only unit converted to Jy and AB mag);
         ``published_mag`` copies a reference magnitude into the summary;
-        ``psf_broaden`` adds test Gaussian sigma (native px) to PSF stamps.
+        ``psf_broaden`` specifies a test Gaussian sigma in native pixels.
+        Raw NIRCam OVERDIST grids already include detector effects and
+        reject any ``psf_broaden`` other than ``None``.
     cutout_margin, gpu, gpu_devices, allow_unconverged : options
         Execution and output controls: ``cutout_margin`` trims the reported
         science cutout to ``L - 2 * cutout_margin`` (default 0, outside-tile
@@ -308,7 +313,7 @@ class WorkflowConfig:
                                              Eq. 82 (eq:joint-refinement)
       science_side_transformation  V: "scene-independent-whitening" is the paper's
                   \mathcal V^\bullet_{\oslash}   Eq. 142 (eq:adopted-whitening-action);
-                  "identity" is V = I (mode 2, beyond the paper)
+                  "identity" is V = I (mode 2, Sec. 9.1 (sec:runtime))
       window, window_min, xi_c  \mathsf w and \xi_{\rm c}
                   Eq. 131 (eq:retained-lags), Eq. 134 (eq:window-parameters)
       n_probe     the first probe pixels of each \mathsf S_n(\bm\xi)  Eq. 143 (eq:sampled-kernel)
@@ -320,43 +325,24 @@ class WorkflowConfig:
       leverage_n_mc  N_{\rm MC} of the leverage score \mathscr L_b  Eq. 156 (eq:mc-leverage)
       x0_plane, x0_sky  the adopted transient position \check\xv_{\star,b}
                                                           Eq. 15 (eq:joint-adopted-template)
-    Beyond the paper: ``bias_cap`` and ``bias_cap_*`` (this package's optional point-source
-      residual sweep over sampled covered tile positions, or in a local disk of radius
-      ``bias_cap_radius`` around the adopted position); the correlation-range leakage rule
-      (xi_c_leakage = 1e-2; xi_c_fraction
-      now bounds only the probe-solve tolerance and the grouped-probe crosstalk warning), the
-      probe spacing
-      ratio (probe_spacing_ratio = 2.5) and its warning limit
-      (beyond_range_share_max); ``transient_exclusion_radius`` (joint-member
-      Euclidean PSF-footprint probe exclusion around ``x_adopted``); the
-      tolerances (ridge-scaled default for tol, fixed 1e-3 mc_tol default,
-      covariance_tol, the maxiter caps); mc_component;
-      ``probe_batching`` (the grouped multi-impulse probe evaluation of
-      `sample_window_kernels` on the paper's finite-range assumption);
-      ``nufft_upsampfac`` (the FINUFFT fine-grid factor of the fit actions:
-      1.25 reproduces upsampfac-2 to ~1.7e-8 sigma on the difference image
-      and ~7e-11 on a covariance column with lower action cost and ~2.5x less
-      plan memory; single precision is not supported) and ``diagnostic_tol``
-      (the diagnostics -- the ~0.3%-of-sigma difference bias and its noise
-      -- may be solved looser than the fit; None keeps them at ``tol``);
-      the performance options ``packed_transforms`` (the packed
-      real-structure response actions of `undula.operators`: two rank
-      terms share one complex NUFFT per direction where the transport
-      field spans a real space; on a GPU and with FINUFFT on the CPU,
-      inactive operators keep the general route bit for bit, and a
-      monitor lets `undula.operators.check_packed` refuse a run whose
-      inputs left the real-scene symmetry), ``gpu_streams`` (CUDA streams shared
-      round-robin by all fitted exposures; 0 = off) and
-      ``load_workers`` (exposure-loading threads; used only when BLAS is
-      provably single-threaded -- module flag ``_BLAS_CONFINED`` or
-      OPENBLAS_NUM_THREADS=1 -- otherwise loading stays serial) and
-      ``gpu_devices`` (None = one GPU; a list of CuPy device ids starting
-      with the selected device spreads the exposure terms of the fit's
-      normal action over those GPUs, ``SceneFitConfig.gpu_devices``: the
-      same action to NUFFT accuracy, not bit for bit);
-      the level-2 reader settings; the PSF and WCS types and their offset
-      parameters; the complete-response detection map's peak search radius;
-      the products.
+    Beyond the paper: the optional ``bias_cap`` sweep, the probe leakage and spacing
+      rules, joint transient exclusion, fitted-scene bias diagnostics and the
+      complete-response detection map.
+
+    Notes
+    -----
+    ``xi_c_fraction`` controls probe tolerance and the grouped-probe crosstalk
+    warning. ``covariance_tol`` and ``covariance_maxiter`` govern covariance actions.
+    ``diagnostic_tol=None`` uses the fit tolerance for fitted-scene bias and its
+    noise. ``mc_component`` selects physical or scene-independent draws.
+
+    ``nufft_upsampfac`` sets the FINUFFT fine-grid factor (default 1.25).
+    ``packed_transforms`` pairs real-structure terms in one complex NUFFT per
+    direction. `undula.operators.check_packed` checks the symmetry assumption.
+    ``gpu_streams`` shares CUDA streams across exposures (0 disables streams).
+    ``gpu_devices`` distributes the normal action across the listed devices,
+    starting with the selected GPU. Results agree to NUFFT accuracy.
+    ``load_workers`` allows parallel exposure loading only with single-threaded BLAS.
     """
 
     ra: float

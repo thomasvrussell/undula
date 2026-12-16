@@ -1,11 +1,9 @@
 # UNDULA 0.7.6 examples
 
-Four notebooks reproduce the four demonstrations of Hu et al. (2026), one
-each; `run_example.py` runs the same cases from the command line.
-
-The 2026-12-15 release uses the same data archives. The case settings include
-the GPU transform limit of the paper runs. Set `UNDULA_GPU_MAX_TRANS=3` before
-starting a case to run the three pairs of a rank-five response together.
+Four notebooks cover the main Roman and JWST reference-only and joint
+demonstrations of Hu et al. (2026). `run_example.py` runs the same four cases
+from the command line. The fifth benchmark uses a single Roman reference
+and is described [below](#runtime).
 
 | Notebook | Data | What it shows |
 |---|---|---|
@@ -14,14 +12,21 @@ starting a case to run the three pairs of a rank-five response together.
 | `jwst_reference_only` | JWST NIRCam F090W, AT 2022aewf, 13 references | the reference-only construction on real data (paper, Figure 5) |
 | `jwst_joint` | JWST NIRCam F090W, SN 2023adto, 1 reference, 12 science exposures | the joint construction on real data (paper, Figure 5) |
 
-The Roman data are simulated exposures, as the paper uses them; the
-simulation itself is not part of this repository. The JWST data are the
-paper's calibrated NIRCam exposures, each cut down to the pixels the run uses.
+The Roman exposures are simulated. The JWST exposures are calibrated
+NIRCam cutouts covering the pixels used in each run.
+
+Both Roman `config.json` files use `pixel_scale = 0.10761175843652557` arcsec
+and `cutoff = 1.3991475546142118` cyc/unit. At 512 × 512 this retains
+`M = 1,612,193` modes. Table 3 rounds these settings to 0.108 arcsec and
+1.40 cyc/unit for display.
 
 ## The notebooks
 
-Each notebook runs one case step by step: it loads the data folder, builds the
-exposures, fits the static scene, subtracts, whitens, measures the supernova
+All four notebooks retain their saved outputs from UNDULA 0.6.1 on one
+A100 GPU. The scientific measurements are unchanged in 0.7.6.
+
+Each notebook loads the data, builds exposures, fits and subtracts the static
+scene, whitens the difference, measures the supernova
 (AB magnitude, error and S/N alongside the paper run's numbers) and draws the
 UNDULA row of Figure 3 or Figure 5 (the stamp strip in the delivered whitened
 frame), the full-field view across the tile, the empirical background whitening
@@ -30,8 +35,7 @@ noise-free twin (host-subtraction residual and flux bias). Switches in the
 `Settings` cell choose the backend and the optional diagnostics (the Monte
 Carlo variance map, the joint-fit leverage score, and the whitening check).
 
-- `BACKEND = "gpu"` runs the paper's 512 x 512 tile; the saved outputs come
-  from such a run on one A100.
+- `BACKEND = "gpu"` runs the paper's 512 x 512 tile.
 - `BACKEND = "cpu"` runs a 128 x 128 tile with all the exposures, without a
   GPU (3.2 to 4.1 GB of memory on 8 cores; the core fit, whitening and photometry
   take 45 to 90 s after the PSF-response setup at the start of each run).
@@ -46,8 +50,11 @@ files.
 
 ## Quickstart
 
+Use Python 3.10 or newer. From the repository root, run the Roman CPU
+quickstart with
+
 ```bash
-python -m pip install -e '.[fast]'
+python -m pip install -e '.[fast,fits]'
 mkdir -p examples/data
 curl -fL https://github.com/thomasvrussell/undula-data/releases/download/v1.0.0/undula-example-roman_reference_only.tar.gz \
   | tar -xz -C examples/data
@@ -75,8 +82,18 @@ command and checks the numbers.
 
 ## Run
 
+Choose one installation to run all four cases from the repository root.
+
+| Backend | Installation |
+|---|---|
+| CPU | `python -m pip install -e '.[fast,stpsf]'` |
+| NVIDIA GPU with CUDA 12 | `python -m pip install -e '.[fast,gpu,stpsf]'` |
+
+Install `matplotlib` and `jupyter` for plots and notebooks with
+`python -m pip install matplotlib jupyter`. To run the Roman joint case on a GPU,
+use
+
 ```bash
-python -m pip install -e '.[fast,gpu]'      # an NVIDIA GPU with CUDA 12
 python examples/run_example.py roman_joint --backend gpu
 ```
 
@@ -91,8 +108,13 @@ supernova's flux as an AB magnitude, its error and its S/N.
 
 ## What the cases give
 
-Since UNDULA 0.7.5 the default GPU NUFFT sub-batch at 512 x 512 holds three
-transforms. On one NVIDIA A100 GPU each case reproduces the measurement of
+Since 0.7.5 the default GPU NUFFT sub-batch at 512 x 512 holds three
+transforms. The v1.0.0 archives set a limit of two unless you set
+`UNDULA_GPU_MAX_TRANS=3` before launching the script or notebook. This
+override runs all three pairs of a rank-five response together, as in
+Figure 6b.
+
+On one NVIDIA A100 GPU each case reproduces the measurement of
 its supernova in the paper's run. On the CPU, on the 128 x 128 tile, each
 lands within about 0.01 σ of it.
 
@@ -110,10 +132,31 @@ Eq. 155 S/N (injected flux over propagated uncertainty: 34.3 and 27.7). Figure
 and 23.42 ± 0.04 AB mag, bias −0.08 % and +0.04 %, S/N 34.3 and 27.7); the
 Roman notebooks compute both from the simulation's noise-free twin.
 
-Earlier core run times (`init + fit + whitening + photometry`; parenthetical times mark
-when the delivered whitened difference image is ready, before photometry),
-measured one task at a time on an AMD EPYC 7763 node with one A100 GPU
-(before the changes in 0.7.5; see Figure 6, panel b of the paper):
+## Runtime
+
+Figure 6b (Sec. 9.1) reports the following cached-response timings for
+UNDULA 0.7.5 on one A100 GPU at 512 × 512. The core run includes loading
+the compiled responses, fitting the scene, whitening and photometry.
+The delivered difference is ready before photometry.
+
+| Paper benchmark | Core run | Difference ready |
+|---|---:|---:|
+| Roman reference-only, 8 references | 52 s | 25 s |
+| Roman reference-only, 1 reference | 50 s | 20 s |
+| Roman joint | 70 s | 30 s |
+| JWST reference-only | 61 s | 31 s |
+| JWST joint | 96 s | 41 s |
+
+The additional Roman reference-only row in Figure 3b uses reference epoch 2
+alone and targets science epoch 13 with `ridge = 0.0063`. The Roman joint
+run uses the same adopted position fitted on that reference-only difference
+(Sec. 7.2). The ridge follows reference coverage (Table 3, Sec. 7.3).
+
+### Earlier standalone timings
+
+These measurements predate 0.7.5. Each case ran separately on an AMD EPYC
+7763 node with one A100 GPU. Times cover the core run, with the time to the
+delivered difference in parentheses.
 
 | Case | GPU (one A100), 512 x 512 | CPU (8 cores), 128 x 128 |
 |---|---|---|

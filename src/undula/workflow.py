@@ -37,9 +37,9 @@ recorded in ``summary['science_side_transformation']`` and FITS header
   an intermediate product; reported photometry and delivered-image diagnostics
   act on the delivered whitened difference (whereas the joint leverage score of
   Sec. 6.1 is evaluated on native pixels before whitening).
-- ``'identity'`` (mode 2): ``V = I`` (`whitening.IdentityTransform`), so the
-  native difference is the delivered difference. Every stage runs with
-  ``V = I``; the Sec. 6.2 whitening check is skipped with a summary note.
+- ``'identity'`` (mode 2) sets ``V = I`` (`whitening.IdentityTransform`) for
+  native photometry (Sec. 9.1). The native difference is the delivered
+  difference. The workflow skips the Sec. 6.2 check and records why.
 
 Pipeline Stages and Precision
 -----------------------------
@@ -371,21 +371,16 @@ def _check_workflow_observations(references, target, sciences=None):
 def run_reference_only(
     cfg: WorkflowConfig, references, target: ExposureSpec, out_dir, x0_plane=None
 ) -> dict:
-    r"""The reference-only construction (paper Sec. 3, computed as in
-    Sec. 5) on one target science exposure, in the order of the
-    reference-only flow of Section 5: static-scene fit (R2, S5) -> native
-    difference (R3) -> delivered difference (mode 1: W3, kernels from W1
-    columns with xi_c inferred; mode 2: V = I) -> in mode 1, on request, the Sec. 6.2
-    whitening check -> the photometry of Sec. 5.6 with the physical flux
-    variance and the fitted-scene bias diagnostic through ``difference_bias`` -> on request the
-    fitted-scene bias noise -> on request the
-    Monte Carlo of Sec. 5.7 -> the optional bias-cap sweep (beyond the paper).  The
-    adopted position is the target's catalogue position (the tile centre)
-    unless ``x0_plane`` (or ``cfg.x0_plane`` / ``cfg.x0_sky``) is given.
-    Products are written as each is complete; the summary is checkpointed
-    at every step and closed at the end or at a failed step.  Returns the summary (also
-    written), with the in-memory handles ``_model`` and
-    ``_target_exposure``.
+    r"""Fit the references and difference one target exposure (Secs. 3 and 5).
+
+    The adopted position defaults to the tile centre. Supply ``x0_plane``,
+    ``cfg.x0_plane`` or ``cfg.x0_sky`` to override it. Photometry uses the
+    delivered difference, whitened by default (W1 probes, W3) or native
+    with ``V = I`` (Sec. 9.1 (sec:runtime)).
+
+    Products are written as each step completes. The workflow checkpoints
+    the summary at each step, including failures. The returned summary also
+    includes the in-memory handles ``_model`` and ``_target_exposure``.
 
     Paper
     -----
@@ -399,7 +394,7 @@ def run_reference_only(
       fit         \widehat f_{\lambda,k} from the back-projected data (R2; S3, S5)
                   Eqs. 116 (eq:generic-regularized-fit), 118 (eq:static-refinement-workflow),
                   121 (eq:matfree-rhs), 122 (eq:solution-map-action)
-      native_difference  D|_I (R3; an intermediate product), the difference at V = I
+      native_difference  D|_I (R3, intermediate in mode 1), the difference at V = I
                   Eq. 39 (eq:rendered-scene-subtraction), Eq. 123 (eq:native-difference)
       delivered_difference  D^\bullet=\mathcal V^\bullet D|_I (W3), its kernels sampled from
                   W1 columns of \mathcal C     Eqs. 143 (eq:sampled-kernel),
@@ -426,12 +421,9 @@ def run_reference_only(
                   does not measure the true bias)
       variance_mc  the Monte Carlo variance map of D^\bullet and the flux variance of the
                   production weight                               Sec. 5.7 (sec:monte-carlo)
-    Beyond the paper: the fitted scene \widehat f in place of f in the ``bias_fitted_scene`` rows
-      and in ``difference_bias`` (a diagnostic; does not measure the true bias); the optional
-      point-source residual sweep (`bias_cap`) and its local sample around the adopted position
-      (`residual_local_sample`); mode 2 (V = I, `whitening.IdentityTransform`); the
-      detection map and its complete-response scores (`undula.detection`),
-      ``whitened_background_std``, the native statistics block and the reference residuals.
+    Beyond the paper: fitted-scene bias and its noise, the optional `bias_cap` sweep
+      and `residual_local_sample`, complete-response detection scores (`undula.detection`),
+      ``whitened_background_std``, native statistics and reference residuals.
     """
     _check_workflow_observations(references, target)
     _show_banner_once()
@@ -542,17 +534,15 @@ def run_joint(
     target: ExposureSpec,
     out_dir,
 ) -> dict:
-    r"""The joint construction (paper Sec. 4, computed as in Sec. 5)
-    differencing ``target`` (one of ``sciences``): the adopted position(s)
-    are INPUTS (``cfg.x0_plane`` or ``cfg.x0_sky``, one common position or
-    one per science exposure, Eq. "joint-adopted-template") -> joint fit
-    over every science exposure,
-    profiling the adopted template triplet (R2, R4; S6) -> native
-    difference (R3) -> the flow of `run_reference_only` from the delivered
-    difference on (mode 1: kernels from C_J, on request the whitening check including
-    the transient pixel; mode 2: V = I) -> the leverage score of Sec. 6.1
-    -> the optional bias-cap sweep (beyond the paper).  Products are written as each is
-    complete; the summary is checkpointed at every step and closed at the end or at a failed step.
+    r"""Fit references and science exposures jointly and difference ``target`` (Secs. 4 and 5).
+
+    ``target`` must belong to ``sciences``. Supply ``cfg.x0_plane`` or ``cfg.x0_sky``
+    for the adopted position, shared or per exposure (Eq. "joint-adopted-template").
+    The joint fit profiles out each science exposure's template triplet.
+    Products and checkpoints follow `run_reference_only`. Whitening uses W2
+    probes and W4, with the transient pixel included in the optional check.
+    Set ``V = I`` for native photometry (Sec. 9.1 (sec:runtime)). The joint
+    leverage score (Sec. 6.1) always uses native pixels.
 
     Paper
     -----
@@ -571,7 +561,7 @@ def run_joint(
                   Eqs. 74 (eq:joint-deflated-precision), 82 (eq:joint-refinement),
                   116 (eq:generic-regularized-fit), 118 (eq:static-refinement-workflow),
                   121 (eq:matfree-rhs), 122 (eq:solution-map-action)
-      native_difference  D_{\rm J}|_I (R3; an intermediate product), the joint difference at
+      native_difference  D_{\rm J}|_I (R3, intermediate in mode 1), the joint difference at
                   V = I             Eq. 92 (eq:joint-difference), Eq. 123 (eq:native-difference)
       delivered_difference  D^\bullet_{\rm J}=\mathcal V^\bullet_{\rm J}D_{\rm J}|_I (W4), its
                   kernels sampled from W2 columns of \mathcal C_{\rm J}
@@ -600,12 +590,8 @@ def run_joint(
       variance_mc  the Monte Carlo of Sec. 5.7 (sec:monte-carlo), each science draw used in
                   the fit and in the difference
       leverage    \mathscr L_b of the differenced exposure       Eq. 156 (eq:mc-leverage)
-    Beyond the paper: the fitted scene \widehat f in place of f in the ``bias_fitted_scene`` rows
-      and in ``difference_bias`` (a diagnostic; does not measure the true bias); the optional
-      point-source residual sweep (`bias_cap`) and its local sample around the adopted position
-      (`residual_local_sample`); mode 2 (V = I, `whitening.IdentityTransform`); the
-      detection map and its complete-response scores (`undula.detection`),
-      ``whitened_background_std``, the native statistics block and ``model_at_x0``.
+    Beyond the paper: the same optional bias, residual, detection and background
+      diagnostics as `run_reference_only`, plus ``model_at_x0``.
     """
     target_index = _check_workflow_observations(references, target, sciences)
     _show_banner_once()

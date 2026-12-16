@@ -505,9 +505,9 @@ def jacobi_precond(diag, lam: float, xp=None):
     Formula, Eq. 117 (eq:generic-ridged-normal-matrix):
       (H_{\oslash,\lambda})_{\alpha\beta}:=(H_{\oslash})_{\alpha\beta}+\lambda\delta_{\alpha\beta},
       \quad H_{\oslash,\lambda}\succ0
-    Beyond the paper: the guard at lam = 0 (divisor 1 where
-      \operatorname{diag}H_\oslash + \lambda = 0): the paper prescribes this preconditioner for
-      \lambda > 0, and the package's own solves at lam = 0 run without one.
+
+    The divisor is 1 where \operatorname{diag}H_\oslash + \lambda = 0.
+    The package's zero-ridge solves run without a preconditioner.
     """
     xp = np if xp is None else xp
     d = diag + lam
@@ -602,10 +602,10 @@ def _pcg(apply_op, rhs, precond=None, warm_start=None, tol=1e-9,
                 Eq. 119 (eq:generic-ridged-action) (Table 1 (tab:actions) actions S3, S4)
       precond   for a fit round, the Jacobi preconditioner \operatorname{diag}(H_{\oslash,\lambda})
                 (`jacobi_precond`)
-    Beyond the paper: the stopping rule.  Secs. 2-6 name the CG method but no tolerance: a solve
-      here is converged when its TRUE relative residual |rhs - op(x)| / |rhs| is at or below tol,
-      and a solve whose running residual met tol while its true one did not restarts from its
-      iterate (residual replacement).
+
+    Convergence requires the true relative residual |rhs - op(x)| / |rhs| <= tol.
+    If only the running residual meets tol, CG restarts from the current
+    iterate with the recomputed residual.
     """
     _validate_cg_controls(tol, maxiter)
     t_start = time.perf_counter()
@@ -761,7 +761,7 @@ def _pcg_many(apply_many, rhs, precond=None, warm_start=None, tol=1e-9,
       apply_many  the action of the system matrix on a batch, e.g. H_{\oslash,\lambda}
                   Eq. 119 (eq:generic-ridged-action)
       rhs         a batch of right-hand sides (leading axis), each solved on its own
-    Beyond the paper: the stopping rule, per column, as in `pcg`.
+    Each column uses the stopping rule of `pcg`.
     """
     _validate_cg_controls(tol, maxiter)
     t_start = time.perf_counter()
@@ -967,10 +967,10 @@ def ridged_solve(apply_H, rhs, lam, precond=None, refine=0, tol=1e-9,
         =(\rho_{\oslash})_\alpha
         +\lambda\delta_{\alpha\beta}\widehat f_{\oslash,\lambda,\iota-1}^{\,\beta},
         \quad \iota=1,\ldots,k
-    Beyond the paper: the stopping rule.  Each round \iota \ge 1 is solved for its increment from
-      zero, which runs the CG iterates of the printed round started from the preceding iterate, and
-      its tolerance is judged on the true residual relative to the increment's right-hand side;
-      Secs. 2-6 name the CG method but no tolerance.
+
+    Solving each increment from zero for \iota \ge 1 gives the CG iterates of the
+    printed round started from the previous iterate. The true residual is measured
+    relative to the increment's right-hand side.
     """
     xp = np if xp is None else xp
     lam = float(lam)
@@ -1052,7 +1052,7 @@ def ridged_solve_many(apply_H_many, rhs, lam, precond=None, refine=0,
     Formula, Eq. 122 (eq:solution-map-action):
       Q_{\oslash,\lambda,k}^{\alpha\beta}g_\beta
         =\widehat f_{\oslash,\lambda,k}^{\,\alpha}\Bigr|_{\rho_{\oslash}\to g}
-    Beyond the paper: the stopping rule, per column, as in `ridged_solve`.
+    Each column uses the stopping rule of `ridged_solve`.
     """
     xp = np if xp is None else xp
     lam = float(lam)
@@ -1157,7 +1157,7 @@ def q_apply(apply_H, v, lam, k, precond=None, tol=1e-9, maxiter=300,
     Formula, Eq. 122 (eq:solution-map-action):
       Q_{\oslash,\lambda,k}^{\alpha\beta}g_\beta
         =\widehat f_{\oslash,\lambda,k}^{\,\alpha}\Bigr|_{\rho_{\oslash}\to g}
-    Beyond the paper: the stopping rule, as in `ridged_solve`.
+    The stopping rule is the same as in `ridged_solve`.
     """
     x, infos = ridged_solve(apply_H, v, lam, precond=precond, refine=int(k),
                             tol=tol, maxiter=maxiter, xp=xp, label="q_apply",

@@ -20,21 +20,23 @@ whitening and photometry unchanged.
 
 ## Install
 
-Python 3.10 or newer and, for real data, an NVIDIA GPU with CUDA 12 are
-required. From this repository's root:
+Use Python 3.10 or newer. From the repository root, set up the Roman CPU
+quickstart with
 
 ```bash
 python -m venv .venv
 source .venv/bin/activate
-python -m pip install -e '.[fast,gpu]'
+python -m pip install -e '.[fast,fits]'
 python -c "import undula; print(undula.__version__)"
 ```
 
-Without a GPU, install `'.[fast]'` for small tiles, tests and the CPU
-quickstart below. On one A100 GPU, a 512 × 512 scene fit, local whitening and
-covariance-aware photometry take 55–105 s once exposure responses are
-compiled, with the delivered difference image ready after 22–47 s (Sec. 9 of
-Hu et al. 2026).
+For all Roman and JWST examples, use `'.[fast,stpsf]'` on CPU or
+`'.[fast,gpu,stpsf]'` on an NVIDIA GPU with CUDA 12. Add
+`python -m pip install matplotlib jupyter` for plots and notebooks.
+
+With cached exposure responses, the 512 × 512 core run takes 50–96 s on
+one A100 GPU. The delivered difference image is ready after 20–41 s,
+before photometry (Hu et al. 2026, Sec. 9.1, Figure 6b).
 
 ## Examples
 
@@ -47,11 +49,11 @@ python examples/run_example.py roman_reference_only
 
 This quickstart runs the paper's Roman reference-only demonstration, with all
 its exposures, on a CPU on a 128 × 128 tile (no GPU required; ~3 GB of memory).
-Four notebooks in `examples/` follow the paper's four demonstrations (Roman
-and JWST, reference-only and joint construction) step by step, drawing each
-case's UNDULA row from Figure 3 or Figure 5 along with full-field, whitening,
-and Monte Carlo diagnostics, on a CPU or at full size on a GPU; see
-[examples/README.md](examples/README.md) for the data and the results.
+Four notebooks in `examples/` walk through the main Roman and JWST
+reference-only and joint demonstrations. They draw the corresponding UNDULA
+rows of Figures 3 and 5 and show full-field, whitening and Monte Carlo
+diagnostics. See [examples/README.md](examples/README.md) for data, results
+and the fifth paper benchmark, Roman reference-only with one reference.
 
 ## Author, citation and license
 

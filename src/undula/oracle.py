@@ -932,16 +932,15 @@ class DenseOracle:
           returns        (flux, sigma, snr, information, zeta):
             flux         \widehat F_b = \Re[(\omega^p)^*D_p]       Eq. 48 (eq:flux-estimator)
             sigma        [(\mathscr G_b^{-1})^{11}]^{1/2}          Eq. 52 (eq:flux-variance)
-            snr          \widehat F_b\,\mathcal I_b^{1/2}, the observed significance (not
-                           \mathscr N_b)  Eq. 53 (eq:transient-snr)
+            snr          \widehat F_b/\sigma_F, observed significance as in Sec. 8.2
             information  \mathcal I_b                              Eq. 52 (eq:flux-variance)
             zeta         \zeta_b against \mathcal I_b^\infty at \Theta = \Xi (V=I)
                            Eq. 57 (eq:snr-retention), Eq. 55 (eq:ideal-reference-weight),
                            Eq. 56 (eq:ideal-reference-snr)
         Formula, Eq. 48 (eq:flux-estimator): \widehat F_b :=
           \Re\left[\left(\omega^p\right)^*D_p\right]
-        Differs from the paper: ``snr`` uses the estimate \widehat F_b, while the S/N \mathscr N_b
-          := F_b\mathcal I_b^{1/2} of Eq. 53 (eq:transient-snr) takes the true flux.
+        The theoretical estimator S/N uses the true flux, F_b/\sigma_F =
+          F_b\mathcal I_b^{1/2} (Eq. 53 (eq:transient-snr), Eq. 155 (eq:computable-snr)).
         """
         Delta, sel = self.delta_cov(covariance, component)
         T = self.template_triplet(x_adopted)[sel]
@@ -1381,17 +1380,16 @@ class DenseJointOracle:
             flux     \widehat F_{{\rm J},b} = \Re[(\omega_{\rm J}^p)^*(D_{\rm J})_p]
                        Eq. 97 (eq:joint-flux-estimator), Eq. 98 (eq:joint-flux-weight)
             sigma    [(\mathscr G_{{\rm J},b}^{-1})^{11}]^{1/2}  Eq. 100 (eq:joint-flux-variance)
-            snr      \widehat F_{{\rm J},b}\,\mathcal I_{{\rm J},b}^{1/2}, the observed significance
-                       (not \mathscr N_{{\rm J},b})  Eq. 101 (eq:joint-transient-snr)
+            snr      \widehat F_{{\rm J},b}/\sigma_F, observed significance as in Sec. 8.2
             I        \mathcal I_{{\rm J},b}                    Eq. 100 (eq:joint-flux-variance)
             zeta     \zeta_{{\rm J},b} against \mathcal I_b^\infty at \Theta = \Xi (V=I)
                        Eq. 102 (eq:joint-snr-retention), Eq. 55 (eq:ideal-reference-weight),
                        Eq. 56 (eq:ideal-reference-snr)
         Formula, Eq. 97 (eq:joint-flux-estimator): \widehat F_{{\rm J},b} :=
           \Re\left[(\omega_{\rm J}^p)^*(D_{\rm J})_p\right]
-        Differs from the paper: ``snr`` uses the estimate \widehat F_{{\rm J},b}, while the S/N
-          \mathscr N_{{\rm J},b} := F_b\mathcal I_{{\rm J},b}^{1/2} of
-          Eq. 101 (eq:joint-transient-snr) takes the true flux.
+        The theoretical estimator S/N uses the true flux, F_b/\sigma_F =
+          F_b\mathcal I_{{\rm J},b}^{1/2} (Eq. 101 (eq:joint-transient-snr),
+          Eq. 155 (eq:computable-snr)).
         """
         Delta, sel = self.delta_cov(b, component)
         T = self.template_triplet(b, x_adopted)[sel]

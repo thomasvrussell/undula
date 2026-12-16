@@ -4,10 +4,11 @@ Implements the local-stationary approximation to scene-independent
 whitening (Secs. 3.5 and 4.4). Within overlapping windows, the background
 covariance ``C`` (Eq. "practical-background-covariance"; ``C_J`` for a joint
 member, Eq. "joint-background-covariance") is treated as stationary with
-window kernels ``varrho_n`` sampled deterministically from exact covariance
-columns ``C e_l`` (`sample_window_kernels`). No Monte Carlo realization or
-empirical scene measurement enters any frozen operator; ensemble estimates
-are for validation only.
+window kernels ``varrho_n`` estimated from deterministic probes of ``C e_l``.
+`sample_window_kernels` groups probes by default under the finite-range
+assumption of Eq. 132 (eq:lag-truncation). No Monte Carlo draw or empirical
+scene measurement enters the frozen operator. Ensemble estimates serve
+only for validation.
 
 Both reference-only and joint constructions share every function here (the
 paper's construction label ``oslash`` is omitted in docstrings below). Each
@@ -488,12 +489,11 @@ def kernel_spectrum(kernel, size, beta=1e-4):
 class WindowKernels:
     r"""Sampled per-window covariance kernels on a `WindowTiling` (paper Sec. 5.5).
 
-    Stores the uncorrected symmetrized kernels ``varrho_n^square`` on the
-    retained lag square (Eqs. "local-frozen-kernel", "sampled-kernel") with
-    missing lags filled from neighboring windows. Zero-lag positivity
-    correction (``varrho_n-hat``, Eq. "corrected-kernel") and spectra
-    (``Lambda_n``, Eq. "ideal-local-whitener-action") are provided by
-    `corrected_kernels` and `spectrum`.
+    ``kernels`` stores the symmetrized estimates ``varrho_n^square`` on the
+    retained lag square, with missing lags filled from neighboring windows
+    (Eqs. "local-frozen-kernel", "sampled-kernel"). `corrected_kernels` applies
+    the zero-lag positivity correction (``varrho_n-hat``, Eq. "corrected-kernel").
+    `spectrum` gives ``Lambda_n`` (Eq. "ideal-local-whitener-action").
 
     Attributes
     ----------
@@ -529,10 +529,10 @@ class WindowKernels:
         Largest leakage-rule range read from each window's probe columns
         (``-1`` if unprobed).
     beyond_range_share, beyond_range : ndarray, shape (n_win,)
-        Per-window maximum fraction of valid-pixel absolute column mass beyond
-        ``xi_c`` (warns above ``beyond_range_share_max``) and maximum single
-        out-of-range entry relative to lag 0 (recorded only); ``NaN`` if
-        unprobed.
+        Per-window maxima of the absolute mass fraction beyond ``xi_c`` and
+        the largest out-of-range entry relative to lag 0. Only valid pixels
+        count. Grouped probes measure mass within their cells. Only the
+        fraction triggers a warning. Both values are ``NaN`` for unprobed windows.
     beyond_range_share_max : float or None
         Warning limit applied to ``beyond_range_share``.
     probe_rounds : list of dict
@@ -583,16 +583,12 @@ class WindowKernels:
       pad         \mathsf p=\mathsf w+\xi_{\rm c}                  Sec. 5.5
       corrected_kernels  \widehat\varrho_{\oslash,n}               Eq. 144 (eq:corrected-kernel)
       spectrum    \Lambda_{\oslash,n}                   Eq. 139 (eq:ideal-local-whitener-action)
-    Zero-lag spectral floor: raw_spectrum_min, threshold and zero_lag_increase are
-      min_k Lambda^raw_n, tau_n = beta max_k Lambda^raw_n (beta = THRESHOLD_FRACTION = 1e-4)
-      and d_n = max{0, tau_n - min_k Lambda^raw_n}; the margin tau_n safeguards the
-      reciprocal square root even when the raw spectrum is positive but below tau_n.
-    Beyond the paper: the correlation-range record (xi_c_source, xi_c_fraction, xi_c_probe,
-      column_range, beyond_range_share, beyond_range_share_max, beyond_range, probe_rounds,
-      range_settled, probe_tol), the counts mirror_lags and capped_lags
-      (capped lags are the departure `sample_window_kernels` states), the
-      'physical' component (a diagnostic kernel set that no package route reads) and the
-      'ensemble' source (validation only).
+
+    The spectral floor tau_n = beta max_k Lambda^raw_n (beta = THRESHOLD_FRACTION = 1e-4)
+    protects the reciprocal square root even when the minimum is positive but below tau_n.
+    `range_record` summarizes the range and probe diagnostics. See
+    `sample_window_kernels` for capped lags. Physical kernels are diagnostic
+    only, and ensemble estimates serve only for validation.
     """
 
     #: beta of the zero-lag correction: the threshold tau_n is this
@@ -1072,11 +1068,12 @@ def _window_layout(shape, xi_c, window=None, window_min=None):
 
 
 class _Columns:
-    """The exact covariance columns C e_l of one `sample_window_kernels` call:
-    one covariance action per pixel, kept for the call (one frame-sized
-    vector each) so that a re-probe and a pixel probed by two windows
-    reuse it; each column's correlation range (`_correlation_range`) is
-    read when it is computed."""
+    """Cache deterministic covariance probes and ranges for one kernel estimate.
+
+    Overlapping windows and repeated probes can reuse a stored column.
+    Single impulses give C e_l. The default grouped probes read each column
+    inside its cell under the finite-range assumption of Eq. "lag-truncation".
+    """
 
     def __init__(self, cov, xp, valid_img, nsamp, fraction):
         self.cov, self.xp, self.valid = cov, xp, valid_img
@@ -1521,11 +1518,12 @@ def sample_window_kernels(diff: DifferenceResult, window=None, n_probe=1,
                     batch_probes=True, xi_c_leakage=XI_C_LEAKAGE,
                     probe_spacing_ratio=PROBE_SPACING_RATIO,
                     transient_exclusion_radius=None) -> WindowKernels:
-    r"""Estimate deterministic per-window covariance kernels from exact columns.
+    r"""Estimate per-window kernels from deterministic covariance probes (Sec. 5.5).
 
-    Samples exact columns ``C e_l`` of the native difference covariance on each
-    window of the tiling (paper Sec. 5.5). No Monte Carlo realization enters
-    the resulting frozen whitening operator.
+    By default, spaced impulses share a native covariance action. Reading
+    ``C e_l`` inside each cell assumes the finite correlation range of
+    Eq. 132 (eq:lag-truncation). Set ``batch_probes=False`` to evaluate each
+    column separately. No Monte Carlo draw enters the frozen operator.
 
     Parameters
     ----------
@@ -1587,15 +1585,13 @@ def sample_window_kernels(diff: DifferenceResult, window=None, n_probe=1,
         Maximum tiling rebuild / re-probe rounds during automatic ``xi_c``
         inference (default 2).
     batch_probes : bool, default True
-        When ``True``, evaluates first probes via grouped multi-impulse actions
-        spaced by at least ``max(int(probe_spacing_ratio * xi_c), 2 * xi_c + 2)``
-        pixels (Eq. "lag-truncation"), reading each column inside its local
-        cell (with a corner/edge pilot round when ``xi_c=None``, a single-column
-        center crosstalk check, and single-column fallback if a range touches
-        its cell edge). Because cell bounds and neighbor tails enter grouped
-        reads, inferred ``xi_c`` and kernels can differ from
-        ``batch_probes=False`` (one exact action per column) by more than the
-        columns' own solve error.
+        Group the initial probes at Chebyshev spacing of at least
+        ``max(int(probe_spacing_ratio * xi_c), 2 * xi_c + 2)`` pixels.
+        Automatic range inference includes a corner and edge pilot. A single
+        centre column checks crosstalk. Probes whose range reaches a cell
+        edge are recomputed alone. Finite cells and neighboring tails can
+        shift ``xi_c`` and the kernels by more than the column solve error
+        relative to ``batch_probes=False``.
     xi_c_leakage : float, default XI_C_LEAKAGE
         Maximum fraction of a column's valid-pixel absolute mass allowed beyond
         ``xi_c`` during automatic range inference (default 1e-2).
@@ -1654,22 +1650,14 @@ def sample_window_kernels(diff: DifferenceResult, window=None, n_probe=1,
       \varrho^{\diamond}_{\oslash,n}(\bm\xi)+\varrho^{\diamond}_{\oslash,n}(-\bm\xi)\bigr],\;
       \varrho^{\diamond}_{\oslash,n}(\bm\xi):=\frac{1}{|\mathsf S_n(\bm\xi)|}
       \sum_{\bm\ell\in\mathsf S_n(\bm\xi)}(\mathcal C_{\oslash}\bm e_\ell)_{\ell'}
-    Differs from the paper: when the probe cap binds (``capped_lags`` > 0,
-      warned; zero normally), a lag with eligible pairs in W_n keeps an empty S_n(xi) and the
-      fill step of Eq. 144 (eq:corrected-kernel) takes it from another window, where
-      Eq. 143 (eq:sampled-kernel) asks for a nonempty S_n(xi) wherever pairs exist.
-    Beyond the paper: xi_c is read off the exact columns by the leakage rule at
-      ``xi_c_leakage`` (1e-2), with re-probing (the paper takes
-      xi_c as given); the window side w = min(max(window_min, 4 xi_c), frame side) with
-      s = w - 2 xi_c is the implementation's rule within Eq. 134 (eq:window-parameters);
-      the probe order (box centre, box lattice, rim by depth) prescribes S_n, with Euclidean
-      PSF-footprint exclusion around ``x_adopted`` on a joint-fit member
-      (``transient_exclusion_radius``); the range record; a covariance
-      OBJECT (e.g. the physical one) gives a diagnostic kernel set only;
-      the grouped multi-impulse probing (``batch_probes``, default True)
-      and its pilot round, which read the columns of Eq. 143
-      (eq:sampled-kernel) inside cells, exact only under Eq. 132
-      (eq:lag-truncation).
+
+    Eq. 143 (eq:sampled-kernel) requires a sample for each lag with eligible
+    pairs. If the probe cap leaves such a lag unsampled, the code warns,
+    records it in ``capped_lags`` and fills it from another window (Eq. 144
+    (eq:corrected-kernel)).
+
+    Beyond the paper: automatic range inference, probe ordering and joint
+      transient exclusion, and grouped evaluation under Eq. 132 (eq:lag-truncation).
     """
     valid = _valid_mask(diff)
     xp = diff.model.xp
@@ -2114,8 +2102,9 @@ class WhiteningTransform:
       \operatorname{Gather}\bigl(\mathscr U\bigl(\operatorname{Scatter}(v);
       \{\varrho_{\oslash,n}\}\bigr)\bigr)\Bigr]_p,
       with \widehat\varrho_{\oslash,n} substituted for \varrho_{\oslash,n}
-    Beyond the paper: the frame representation (full-frame arrays, zero on invalid pixels,
-      so Gather keeps the frame's ordering) and the complex-linear extension.
+
+    Full-frame arrays keep invalid pixels at zero so Gather preserves the frame order.
+    The implementation also supports a complex-linear extension.
     """
 
     #: the science-side transformation this class applies
@@ -2312,21 +2301,16 @@ class WhiteningTransform:
 
 
 class IdentityTransform:
-    r"""The identity science-side transformation, V = I: the second mode of
-    the workflow (``science_side_transformation = "identity"``), an
-    implementation option beside the paper's flow, which whitens
-    (`WhiteningTransform`).  With V = I the native
-    difference D|_I of Eq. "native-difference" IS the delivered difference,
-    and every route of the package that takes a transform -- the
-    support-confined weight, the delivered variance, the Monte Carlo map,
-    the package's bias cap (beyond the paper), the leverage -- runs on it
-    with V = I (paper Sec. 3: "form
-    the native difference with V = I").
+    r"""Use the native difference for photometry (V = I, Sec. 9.1).
 
-    It has the interface of `WhiteningTransform`: ``apply`` and
-    ``adjoint`` (flat in, flat out; the same map, since I is self-adjoint),
-    ``valid``, ``shape`` and ``name`` = "identity"; there are no kernels
-    (``kernels`` is None).
+    With ``science_side_transformation="identity"`` the workflow skips local
+    whitening. The native difference is the delivered difference for the
+    support-confined weight, its variance, Monte Carlo products and the
+    optional bias cap. The joint leverage score always uses native pixels.
+
+    Like `WhiteningTransform`, this exposes ``valid``, ``shape`` and flat-array
+    ``apply`` and ``adjoint`` methods. Both methods use the same self-adjoint
+    map. Here ``name="identity"`` and ``kernels=None``.
 
     valid : optional flat validity mask.  Masked pixels are zeroed on
             input and output -- selected away, not multiplied by zero, so a
@@ -2344,12 +2328,8 @@ class IdentityTransform:
                   is the native difference
                   Eq. 39 (eq:rendered-scene-subtraction), Eq. 92 (eq:joint-difference)
       adjoint     V^\dagger=I
-    Beyond the paper: mode 2 of the workflow (``science_side_transformation="identity"``),
-      an implementation option the paper does not advertise.  Section 5 (sec:computation)
-      uses "scene-independent whitening as the science-side transformation"; V = I is the
-      first step of Sec. 3.2, "first form the native difference with V = I, then apply the
-      prescribed V".  With V = I the delivered difference is the native difference of
-      Eq. 123 (eq:native-difference).
+    Sec. 9.1 (sec:runtime) describes skipping whitening for flux measurements.
+      The delivered image is then the native difference of Eq. 123 (eq:native-difference).
     """
 
     #: the science-side transformation this class applies
@@ -2424,8 +2404,8 @@ def delivered_difference(diff: DifferenceResult, kernels: WindowKernels = None,
       returns     the delivered difference D^\bullet_{\oslash}    Eq. 146 (eq:delivered-difference)
     Formula, Eq. 146:  (D^\bullet_{\oslash})_p:=(\mathcal V^\bullet_{\oslash})_p{}^\ell
       (D_{\oslash}|_I)_\ell
-    Beyond the paper: NaN on the masked pixels (a display convention; the map itself returns
-      zeros there).
+
+    Masked pixels display as NaN. The transform itself returns zeros there.
     """
     if "local_covariance" in kwargs:
         raise TypeError(

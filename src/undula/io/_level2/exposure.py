@@ -356,58 +356,44 @@ NOISE_POLICIES = ("components", "err-floor")
 
 def noise_split(exp: Level2Exposure, mask, policy="components", region=None, sigma_clip=3.0,
                 *, info=None):
-    r"""The two variances the framework needs, per pixel (image shape): the
-    split of Sec. 3.5 -- the scene-independent covariance Sigma~ / Xi~ (Eq.
-    "practical-input-covariance-components"; it weights the fit), and the
-    full error plane with source Poisson noise, the physical Sigma / Xi of
-    the quoted products (Eq. "physical-noise-covariances", in its diagonal
-    specialization).
+    r"""Split Level-2 noise into fit and physical variance maps (Sec. 3.5).
 
-    scene-independent variance Sigma~ / Xi~ (defines the fit's weighting)
-        'components' : VAR_RNOISE per pixel (read noise: pixel-dependent,
-                       scene-independent) + the exposure's SKY Poisson
-                       level (sigma-clipped median of VAR_POISSON over
-                       valid pixels of ``region``; sources are sparse, so
-                       the median is the sky) + median VAR_FLAT.  This is
-                       the split JWST's variance planes make possible.
-        'err-floor'  : when no component planes exist: the sigma-clipped
-                       median of ERR^2 over ``region`` (a constant); a
-                       per-pixel scene-dependent ERR must NOT weight the
-                       fit (scene blindness).
-    physical variance Sigma / Xi (scene-dependent; quoted products only)
-        max(ERR^2, scene-independent variance) pixel by pixel (source
-        Poisson included).  Eq. "practical-input-covariance-components"
-        splits the physical covariance as Sigma = Sigma~ + Sigma' with
-        Sigma' >= 0 (Xi likewise); with ERR^2 = VAR_RNOISE + VAR_POISSON +
-        VAR_FLAT the raw remainder ERR^2 - Sigma~ is >= 0 at sources but
-        negative wherever the per-pixel VAR_POISSON + VAR_FLAT estimate falls
-        below the sum of their medians (about half of the sky pixels when
-        VAR_POISSON carries estimation noise).  The physical variance is
-        floored at the scene-independent one on every pixel where the latter
-        is defined (``ok``), which enforces the paper's split pixel by pixel
-        and changes nothing at sources.  Pixels
-        valid but outside ``ok`` keep ERR^2 (they carry no scene-independent
-        variance).  The floor RAISES the mean physical variance of the sky
-        pixels above the (unbiased) mean ERR^2, by about 0.4 x the scatter of
-        the VAR_POISSON estimate times its share of ERR^2. In synthetic
-        level-2 data (read noise 1e-4, sky Poisson 3e-4), the increase was
-        4.4 % for 15 % scatter and 8.8 % for 30 % scatter. This raises a
-        background-dominated flux error by about 2-4 %. Each call logs the
-        increment and returns it in ``info``.
+    The fit uses the scene-independent Sigma~ / Xi~ of Eq.
+    "practical-input-covariance-components". Quoted products use the
+    diagonal physical Sigma / Xi of Eq. "physical-noise-covariances",
+    including source Poisson noise.
 
-    region : optional boolean array selecting the pixels used for the
-             medians (e.g. the tile footprint); default: all valid pixels.
-             NB: under 'components' the per-pixel scene-independent variance
-             is also NaN outside ``region``, so those pixels drop out of ``ok``.
-    info   : optional dict, filled with the flooring record: ``n_fitted``,
-             ``n_floored``, ``mean_physical_increment`` (mean physical
-             variance / mean ERR^2 - 1 over ``ok``), ``policy``.
-    Returns ``(var_scene_independent, var_phys, ok)``: the two variances
-    with masked pixels set to 1.0 and 0.0 respectively (a strictly positive
-    placeholder for the scene-independent variance -- the mask carries the
-    zero weight), and ``ok``, the VALID mask the fit must use: ``mask``
-    further restricted to pixels whose scene-independent variance is finite
-    and positive.
+    **Scene-independent variance.** ``'components'`` adds per-pixel VAR_RNOISE
+    to the sigma-clipped medians of VAR_POISSON and VAR_FLAT (zero if VAR_FLAT
+    is absent). The Poisson median estimates sky when sources are sparse. Missing VAR_RNOISE or
+    VAR_POISSON triggers a warning and the ``'err-floor'`` rule. That rule
+    uses a constant sigma-clipped median of ERR^2 so per-pixel source noise
+    cannot weight the fit.
+
+    **Physical variance.** On fitted pixels use max(ERR^2, scene-independent variance). With
+    ERR^2 = VAR_RNOISE + VAR_POISSON + VAR_FLAT, the last two terms can
+    fall below the sum of their medians. The floor enforces
+    Sigma = Sigma~ + Sigma' with Sigma' >= 0 (likewise for Xi) and leaves
+    values above the floor unchanged.
+
+    The sky mean can rise by roughly 0.4 times the relative VAR_POISSON
+    scatter times its share of ERR^2. In synthetic data (read variance
+    1e-4, sky Poisson variance 3e-4), 15% and 30% scatter raised the mean
+    by 4.4% and 8.8%, respectively, increasing background-dominated flux
+    uncertainties by about 2-4%. Each call logs the increment.
+
+    region : optional boolean mask for the medians, default all valid pixels.
+             With component planes, ``ok`` also excludes pixels outside ``region``.
+             With ``'err-floor'`` the constant applies to all valid pixels.
+    info   : optional dict recording ``policy``, ``n_fitted``, ``n_floored`` and
+             ``mean_physical_increment`` (mean physical variance / mean ERR^2 - 1
+             over ``ok``), along with clipping and median diagnostics.
+
+    Returns ``(var_scene_independent, var_phys, ok)`` in image shape. Use
+    ``ok`` for the fit. It selects valid pixels with finite positive
+    scene-independent variance. Elsewhere that map holds the placeholder
+    1.0 and the mask supplies zero weight. Valid pixels outside ``ok`` keep
+    ERR^2 in ``var_phys``. Masked pixels have zero physical variance.
 
     Paper
     -----

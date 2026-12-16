@@ -1,10 +1,7 @@
 """The NIRCam recipe for STPSF: from an OVERDIST stamp to the effective PSF.
 
-Notation.  This module is part of UNDULA's STPSF and WCS interface.  It
-follows Figure 8 of the space-telescope note ("From Photons to Level 2 Pixel
-Values for Space-Based Telescopes"; the page "A practical recipe for STPSF -
-JWST/NIRCam") line by line, in the figure's own words and letters, not in the
-paper's:
+Notation follows Figure 8 of the space-telescope note "From Photons to
+Level 2 Pixel Values for Space-Based Telescopes" (the JWST/NIRCam recipe).
 
     P_OD(l)     the PSF stamp, OVERDIST[l]                     [dimensionless]
     r           the detector position, r := (DET_X, DET_Y)     [px]; "the
@@ -12,7 +9,7 @@ paper's:
                 array"
     w, h        the sampling pitches, PIXELSCL / XSciScale and
                 PIXELSCL / YSciScale                           [px];
-                STPSF 2.3 samples OVERDIST at one pitch instead,
+                STPSF 2.3 and later use a single pitch,
                 w = h = PIXELSCL / ((XSciScale + YSciScale) / 2), and the
                 recipe takes the rule from the stamp's VERSION
     Omega_OS    the OVERSAMP cell area, (pi / 648000)^2 x PIXELSCL^2   [sr]
@@ -28,18 +25,16 @@ paper's:
     kappa_u(r)  the generalized effective response kernel,
                 kappa_u(r) = e_r(u - r) / Omega_geo(u)         [sr^-1]
 
-What this module does: the request (`request_nircam_psf_stamp`), the
-quantities of the stamp, the no-pixel effective PSF and the pixel window
-(`prepare_stpsf_overdist`, `prepare_stpsf_grid`).  What it leaves to the
-exposure: the division by Omega_geo, which needs the exposure's ``AREA`` and
-``PIXAR_SR`` and is done once by its geometry when the kernel is built; and
-the WCS offset vector (`undula.preparation.measure_wcs_offset_vector`).
+`request_nircam_psf_stamp` requests the stamp. `prepare_stpsf_overdist` and
+`prepare_stpsf_grid` convert it to the no-pixel effective PSF and apply the
+pixel window once. Exposure geometry supplies the division by Omega_geo
+from ``AREA`` and ``PIXAR_SR`` when building the kernel. The exposure's WCS
+offset vector comes from `undula.preparation.measure_wcs_offset_vector`.
 
-The PSF stamp includes pointing jitter, charge diffusion and coupling,
-without pixel integration; they are kept as supplied.  Applying the local sky
-area ratio after those detector effects is the adopted ordering
-approximation.  A stamp is never divided by its sum: its missing wings stay
-missing.
+OVERDIST already includes pointing jitter, charge diffusion and coupling.
+The recipe keeps those effects and approximates their ordering by applying
+the local sky area ratio afterward. The recipe never renormalizes the finite
+stamp; light missing beyond its wings remains missing.
 """
 
 from __future__ import annotations

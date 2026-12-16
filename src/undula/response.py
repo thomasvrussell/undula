@@ -1194,48 +1194,45 @@ class _ExactTransport:
 class ConstantTransfer(_ExactTransport):
     r"""One exposure-wide response transfer.
 
-    func : callable ``func(nu_xy) -> (Nmode,)`` complex transfer at
-           detector frequencies nu_xy (shape (Nmode, 2), cycles per native
-           pixel).  On an AFFINE geometry the solvers evaluate it at
-           ``nu_plane @ J`` (one grid, rank 1), which is the exact
-           transport there.
+    Parameters
+    ----------
+    func : callable, optional
+        ``func(nu_xy)`` returns a complex transfer of shape (Nmode,) at
+        detector frequencies (Nmode, 2) in cycles per native pixel. On an
+        affine geometry without a distinct receiving-area divisor the
+        rank-1 path evaluates ``nu_plane @ J`` on one grid.
+    epsf, epsf_radius, epsf_step : optional
+        Integrated profile ``epsf(delta) -> (K,)`` at offsets delta = pixel
+        centre - source, shape (K, 2). Exact transport samples a square
+        grid of half-width ``epsf_radius`` (positive finite radius required
+        whenever ``epsf`` is supplied) and spacing ``epsf_step`` in detector
+        pixels. Choose adequate support and quadrature. Non-affine geometry
+        or an explicit geometric solid angle requires this profile.
+    psf_gauge : optional
+        Analytic transfers have no array to place. The "analytic" record
+        stores any declaration as ``declared_psf_gauge``. A declaration must
+        match the WCS type when both are given. `EPSFTransfer` requires it.
+    rank, tol, grid, thin_at : optional
+        SVD compression controls for exact transport, as in `VaryingTransfer`.
 
-           SIGN CONVENTION (parity matters for asymmetric kernels): the
-           required transfer is P(mu) = integral k(w)
-           e^{+2 pi i mu . w} d^2w of the recentered detector-frame profile
-           k(w) = ePSF(-w), so that
-           W(nu) = P(J^T nu) is the W of
-           Eq. "static-centered-transfer" (the transport's |det J| cancels
-           against the divisor of the surface-brightness kernel, which a
-           synthetic geometry measures by the same plane area) --
-           equivalently the MINUS-sign Fourier transform of the ePSF
-           itself.  ``undula.io.epsf_transfer`` produces exactly this from
-           an ePSF stamp. To check a custom callable, compare its output
-           with the direct Fourier sum for an asymmetric stamp.
-    epsf, epsf_radius, epsf_step :
-           optional integrated-profile callable ``epsf(delta) -> (K,)``
-           at offsets delta = pixel centre - source (K, 2),
-           sampled on a square grid of half-width ``epsf_radius`` and
-           spacing ``epsf_step`` (detector px) for the exact transport
-           through a NON-AFFINE geometry (a stated discretization of the
-           user's profile; finite support and quadrature still need adequate
-           sampling). Without it, a non-affine geometry, or one with an
-           explicit geometric solid angle (every real-WCS geometry), raises.
-    psf_gauge : optional here: a function or an analytic kernel carries no
-           array, so there is nothing to place (its gauge record says
-           "analytic" and keeps a declared value as
-           ``declared_psf_gauge``).  If declared, the type must match the
-           WCS type; a mismatch raises.  The array-based subclasses
-           (`EPSFTransfer`) require it.
-    rank, tol, grid, thin_at : the SVD compression used on a non-affine
-           geometry (as `VaryingTransfer`).
+    Notes
+    -----
+    **Fourier sign convention.** For the recentered detector-frame profile
+    k(w) = ePSF(-w), use
 
-    A function-only transfer gets the out-of-band check from the
-    function itself (`band_checks`).
+        P(mu) = integral k(w) e^{+2 pi i mu . w} d^2w,
+        W(nu) = P(J^T nu).
 
-    Construction inputs define a fixed model: callable/mapping state must
-    remain unchanged. Rebuild the transfer,
-    geometry and response operators after model or calibration changes.
+    This is the negative-sign Fourier transform of the ePSF itself. In
+    Eq. "static-centered-transfer" the affine transport's |det J| cancels
+    the surface-brightness divisor when both use the same plane area.
+    `undula.io.epsf_transfer` implements this convention. Check parity with
+    the direct Fourier sum for an asymmetric stamp.
+
+    Supply ``func``, or ``epsf`` together with a positive ``epsf_radius``.
+    For a function alone, `band_checks` evaluates the function itself. Keep
+    callable and mapping state fixed. Rebuild the transfer, geometry and
+    operators after model or calibration changes.
 
     Paper
     -----
@@ -1395,7 +1392,7 @@ class VaryingTransfer(_ExactTransport):
         ``interpolation_error_`` after ``expand``).
     grid : int, default 12
         Side of the build grid of sampled positions (paper demonstrations in
-        Sec. 7.2 (sec:roman-example) and Sec. 8.2 (sec:jwst-position) use 17).
+        Sec. 7.2 (sec:roman-example) and Sec. 8.2 (sec:jwst-results) use 17).
     thin_at : int, default 8000
         Mode-count threshold above which a two-stage interpolative build runs:
         SVD on a point-symmetric thinned mode subset (closed under

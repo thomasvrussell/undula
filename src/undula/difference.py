@@ -1,50 +1,35 @@
 """Rendering onto the science exposure and the native difference.
 
-Implements the differencing step of both constructions:
+Both constructions render the fitted scene through the science exposure's
+static response B and subtract it into a new array on the native pixels:
 
     D = S - B f-hat        (native difference, science-side V = I),
+    D_oslash|_I = S - B f-hat_{oslash,lam,k}.
 
-Eq. "rendered-scene-subtraction" for the reference-only fit (Section
-3.2) and Eq. "joint-difference" for the joint fit (Section 4.2), both
-computed as the native difference of Sec. 5.4 (Eq.
-"native-difference", written with the construction label oslash:
-D_oslash|_I = S - B f-hat_{oslash,lam,k}).  The fitted scene is
-rendered through the science exposure's own response B -- one type-2
-NUFFT per expansion term (Eq. "science-render-nufft", Table 1 action
-R3) -- and subtracted in place;
-the science pixels are never resampled.  This module's product is the
-NATIVE difference, the science-side transformation V = I (Section 3.2:
-"first form the native difference with V = I, then apply the
-prescribed V"; its scene-independent covariance is the script-C of
-Section 3.5, Eq. "practical-background-covariance", joint script-C_J
-of Eq. "joint-background-covariance" -- not the residual
-static-scene response C of Section 3.1), which keeps the science
-epoch's sharp PSF.  The paper's workflow applies the local-stationary
-whitening of Sec. 5.5 (``undula.whitening``) to form the delivered
-difference.  In "identity" mode V = I and the native difference is the
-delivered one.  The covariance-aware photometry (``undula.photometry``)
-accounts for the correlated noise in either mode.
+These are Eq. "rendered-scene-subtraction" (Sec. 3.2) and Eq. "joint-difference"
+(Sec. 4.2) in the form of Eq. "native-difference" (Sec. 5.4). Rendering uses
+a type-2 NUFFT per expansion term (Eq. "science-render-nufft", Table 1 R3).
+Science pixels retain their sampling and PSF.
 
-A `ScienceExposure` may carry a distinct transient response transfer
-(chromatic transients: the transient's SED differs from the host's),
-used only for the adopted template t-check = B-ring vartheta(x-check_{*,b})
-(Eq. "joint-adopted-template"; Eq. "S" renders the true template t the
-same way at x_*), with vartheta the unit point-source coefficients of
-Eq. "scenespace" and ``x_adopted`` the adopted transient position
-x-check_{*,b}; the host rendering
-always uses the
-static-sky response.
+The native scene-independent covariance is script-C (Sec. 3.5, Eq.
+"practical-background-covariance") or script-C_J (Eq. "joint-background-covariance").
+The symbol C in Sec. 3.1 denotes the residual static-scene response.
+`undula.whitening` applies local-stationary whitening by default (Sec. 5.5).
+For V = I the native difference is the delivered difference (Sec. 9.1).
+`undula.photometry` propagates correlated noise in either frame.
 
-For a `JointSceneModel`, ``subtract`` recognizes a science exposure that
-took part in the fit (by identity) and records it with its weighting
-operator (``DifferenceResult.weighted_science_exposure``, an
-`undula.joint.WeightedScienceExposure`), so that the photometry can
-include the two science-reconstruction cross terms of the joint
-difference covariance (Eq. "joint-cd").  The joint
-construction defines a difference only for its fitted exposures
-(Eq. "joint-difference"): a science exposure that did NOT take part in
-the joint fit is rejected by ``subtract`` (ValueError) -- refit with
-``fit_joint`` including it, or difference it against a reference-only
+A `ScienceExposure` can supply a separate transfer B-ring for a transient
+whose spectrum differs from the host's. It enters the adopted template
+t-check = B-ring vartheta(x-check_{*,b}) (Eq. "joint-adopted-template"),
+where ``x_adopted`` is x-check_{*,b} and vartheta is the unit point source
+of Eq. "scenespace". Eq. "S" uses the same construction at x_* for the true
+template t. Host rendering always uses the static response.
+
+For a `JointSceneModel`, `subtract` identifies fitted exposures by object
+identity. It stores the member's `undula.joint.WeightedScienceExposure` in
+``DifferenceResult.weighted_science_exposure`` so photometry includes both
+science-reconstruction cross terms (Eq. "joint-cd"). An exposure outside
+the fit raises ``ValueError``. Include it in `fit_joint` or use a reference-only
 `SceneModel`.
 """
 from __future__ import annotations

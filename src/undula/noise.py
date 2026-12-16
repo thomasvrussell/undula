@@ -1,69 +1,40 @@
 """Per-pixel diagonal noise models and masks.
 
-The estimator touches the noise model through two weighting
-covariances (paper Secs. 3.2, 3.5 and 4.1):
+Each `ReferenceExposure` and `ScienceExposure` carries scene-independent
+``noise`` (Sigma~ or Xi~) for the fit and optionally ``physical_noise``
+(Sigma or Xi) for covariance actions, photometric variance and Monte Carlo
+draws. Both `DiagonalNoise` objects must have the same length and valid-pixel
+mask (`check_physical_noise`). `scene_independent_variance` and
+`physical_variance` return the flat maps.
 
-* the reference-side weighting covariance Sigma-tilde (Sec. 3.2), whose
-  INVERSE weights the GLS residual (Eq. "gls-objective") -- the solver
-  needs only the pixel-space operator v -> Sigma-tilde^{-1} v;
-* the science-side weighting covariance Xi-tilde, the scene-independent
-  component of the science noise (Sec. 3.5,
-  Eq. "practical-input-covariance-components"): Xi-tilde itself enters
-  the scene-independent difference covariance calC (Eq.
-  "practical-background-covariance"), and its inverse weights the joint
-  fit through the deflated weighting operator calM (Sec. 4.1, Eq.
-  "joint-deflated-precision").
+**Weighting and propagation.**
 
-`DiagonalNoise` implements both roles for independent per-pixel noise:
-a variance per pixel plus a boolean mask.  Masked pixels get weight
-zero -- they drop out of every sum exactly, which is the correct GLS
-treatment of bad pixels, cosmic rays, and saturation (a zero weight,
-not a zero pixel value).
+* Sigma~^{-1} weights the reference GLS residual (Sec. 3.2, Eq. "gls-objective").
+  The solver needs only the action v -> Sigma~^{-1} v.
+* Xi~ enters the scene-independent difference covariance calC (Sec. 3.5,
+  Eqs. "practical-input-covariance-components", "practical-background-covariance").
+  Its inverse enters the joint fit through the deflated weighting operator
+  calM (Sec. 4.1, Eq. "joint-deflated-precision").
+* `weights(nsamp)` returns the flat diagonal w~ of Sigma~^{-1} or Xi~^{-1}.
+  `ResponseOperator` caches it and multiplies elementwise. Masked pixels
+  have zero weight and drop out of the sums. Invalid values must be excluded
+  by selection because multiplying a NaN by zero still gives NaN.
+* `undula.mc` draws sqrt(Sigma_ii) z for reference pixels and sqrt(Xi_ll) z
+  for science pixels (Sec. 5.7, Eq. 43 (eq:physical-noise-covariances)).
 
-Native, never-resampled pixels avoid resampling-induced correlations;
-they do not guarantee independent detector noise. IPC, PPC, correlated
-read noise and calibration operations can correlate the input pixels.
-The Roman demonstration's generator supplies known independent noise,
-so its diagonal input covariances are exact for that simulated model.
-For real JWST inputs, the supplied variance maps define a diagonal
-approximation whose omitted correlations need separate assessment.
-UNDULA propagates those supplied input covariances through the fit,
-including the correlated reconstruction term B Pi B^dagger (Sec. 3.3);
-that propagation does not recover input correlations absent from the model.
+**Scope of the diagonal model.** Native sampling avoids resampling
+correlations. IPC, PPC, read noise and calibration can still correlate pixels.
+Diagonal inputs are exact for the Roman simulation's independent noise and
+approximate for JWST. Propagation includes the correlated reconstruction
+term B Pi B^dagger (Sec. 3.3).
+Omitted input correlations require separate assessment.
 
-The paper allows fully correlated weighting and physical covariances
-within each data vector. The construction only needs to apply the
-weighting precisions and draw a zero-mean vector with the physical
-covariance. Following Section 5, this package specializes both operations
-to diagonal covariances for reference and science images.
-
-* weighting Sigma~, Xi~ -- `weights(nsamp)` returns the flat per-pixel
-  vector w~ (the diagonal of Sigma~^{-1} / Xi~^{-1}), which `ResponseOperator`
-  caches and applies as an ELEMENTWISE product (`operators.py`).
-  Supporting a correlated weighting
-  covariance therefore means replacing that elementwise multiply with
-  an operator application, not merely adding a class here; a
-  non-diagonal `weights` fails loudly on the shape check.
-* physical Sigma, Xi -- `undula.mc` draws sqrt(Sigma_ii) z (reference)
-  and sqrt(Xi_ll) z (science) per pixel, from the diagonals of the
-  physical covariances of Eq. 43 (eq:physical-noise-covariances);
-  Sec. 5.7 draws them.  A correlated
-  physical covariance needs both a covariance action and a square-root
-  action or equivalent noise simulator. These correlated interfaces are
-  not implemented by substituting another noise class: the physical
-  propagation and draw paths also require changes. The fit itself uses
-  the weighting covariances and can remain fixed for that extension.
-
-Where the two covariances live: on the image.  Every `ReferenceExposure` /
-`ScienceExposure` carries ``noise`` -- the scene-independent covariance
-Sigma~ / Xi~ of Eq. "practical-input-covariance-components", which the
-fit weights with -- and, optionally, ``physical_noise`` -- the diagonal
-of the physical covariance Sigma / Xi of Eq.
-"physical-noise-covariances", which the Monte Carlo, the physical
-covariance actions and the photometric variance read.  Both are
-`DiagonalNoise` objects with the same length and the same valid-pixel
-mask (`check_physical_noise`); `physical_variance` and
-`scene_independent_variance` return the flat maps of an exposure.
+The paper permits correlated covariances within each data vector. This
+implementation follows Sec. 5 and requires diagonal inputs. Correlated
+weighting would require a precision operator in place of elementwise weights
+(the shape check rejects a matrix). Correlated physical noise would require
+a covariance action and a square-root action or equivalent simulator. The
+fit can stay fixed when only the physical model changes.
 """
 from __future__ import annotations
 

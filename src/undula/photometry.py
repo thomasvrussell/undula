@@ -30,16 +30,16 @@ against the science-only baseline ``I_inf`` built on ``Theta = V Xi V^H``
 
 Physical vs. Scene-Independent Covariances
 ------------------------------------------
-Quoted ``flux_err``, ``snr``, ``information``, and ``zeta`` always report the
-physical variance ``omega^H Delta omega`` of the weight actually used (first
-equality of Eqs. "flux-variance" / "joint-flux-variance", via one
-`PhysicalDifferenceCovariance` action; chains P5/P6 of Table 1 under a
-transform ``V``). Physical maps are read from each exposure's
-``physical_noise``; missing maps fall back to ``noise`` on the ``'physical'``
-route (logging one warning and withholding ``zeta`` with reason in
-``zeta_info``) and yield ``NaN`` physical statistics on the
-``'scene-independent'`` route (whose ``script-C`` statistics live under
-``*_scene_independent``; App. B Eq. "om-optimal-weight").
+With all ``physical_noise`` maps present, one `PhysicalDifferenceCovariance`
+action gives the variance ``omega^H Delta omega`` of the actual weight (first
+equality of Eqs. "flux-variance" / "joint-flux-variance", Table 1 P5/P6 under
+``V``). On the ``'physical'`` route, covariance construction logs one warning
+listing all missing maps and substitutes each affected exposure's
+scene-independent ``noise``. Then ``component`` is ``'mixed'`` or
+``'scene-independent'`` and ``zeta`` is ``NaN``. On the ``'scene-independent'``
+route, missing maps leave ``flux_err``, ``snr``, ``information`` and ``zeta``
+``NaN``. The ``*_scene_independent`` fields still report the statistics at
+``script-C`` (App. B Eq. "om-optimal-weight").
 
 Matrix-Free Covariance Actions (Sec. 5.4)
 -----------------------------------------
@@ -315,10 +315,15 @@ _WHITENING_STRING = (
 class PhotometryResult:
     r"""Matched-filter photometry results at one or more candidate positions.
 
-    All array fields hold one entry per requested position. ``flux_err``,
-    ``snr``, ``information``, and ``zeta`` always report physical statistics
-    of the weight actually used; scene-independent statistics appear only
-    under ``*_scene_independent``.
+    Each array has one entry per position. With complete physical maps,
+    ``flux_err``, ``snr``, ``information`` and ``zeta`` describe the actual weight
+    at the physical covariance. If any ``physical_noise`` map is missing,
+    ``covariance='physical'`` substitutes that exposure's scene-independent
+    ``noise`` and logs one warning on covariance construction. The first three
+    statistics use this covariance, ``component`` is ``'mixed'`` or
+    ``'scene-independent'``, and ``zeta`` is ``NaN``. With the same missing maps,
+    ``covariance='scene-independent'`` leaves all four primary statistics
+    ``NaN`` and reports the requested statistics in ``*_scene_independent``.
 
     Attributes
     ----------
@@ -333,10 +338,10 @@ class PhotometryResult:
         Eq. "flux-bias"). Under ``covariance='scene-independent'``, ``NaN``
         if any exposure lacks ``physical_noise``.
     snr : ndarray
-        Observed significance ``flux / flux_err`` (cf. Eq. "transient-snr",
-        which uses true flux ``F_b``).
+        Observed significance ``flux / flux_err``, as reported for JWST in
+        Sec. 8.2 (sec:jwst-results). The theoretical S/N uses the true flux.
     information : ndarray
-        Physical flux information ``I = 1 / Var`` of the weight actually used.
+        Inverse variance ``I = 1 / Var`` of the weight at the reported covariance.
     zeta : ndarray
         S/N retention ``(I / I_inf)^{1/2}`` (Eq. "snr-retention") of the
         weight used against the physical-``Xi`` science-only baseline
@@ -364,8 +369,9 @@ class PhotometryResult:
     covariance : {'physical', 'scene-independent'}
         Requested covariance route (App. B Eq. "om-model").
     component : {'physical', 'scene-independent', 'mixed'}
-        Actual covariance component behind the physical statistics (per-image
-        details in ``image_components``).
+        Covariance used for the primary statistics, or ``'scene-independent'``
+        when the physical statistics are unavailable on that route. See
+        ``image_components`` for each exposure.
     frame : {'native', 'transformed'}
         Coordinate space of ``weights``.
     cg_info : list of list of CGInfo
@@ -389,8 +395,8 @@ class PhotometryResult:
                         Eq. 48 (eq:flux-estimator), Eq. 97 (eq:joint-flux-estimator)
       flux_err        [(\omega^p)^*\Delta_{pq}\omega^q]^{1/2}, the first equality of the variance
                         Eq. 52 (eq:flux-variance), Eq. 100 (eq:joint-flux-variance)
-      snr             \widehat F_b\,\mathcal I_b^{1/2}, the observed significance (not \mathscr N_b)
-                        Eq. 53 (eq:transient-snr), Eq. 101 (eq:joint-transient-snr)
+      snr             \widehat F_b/\sigma_F = \widehat F_b\,\mathcal I_b^{1/2},
+                        the observed significance (Sec. 8.2)
       information     1/\operatorname{Var}(\widehat F_b) of the weight used (\mathcal I_b for the
                         covariance-aware weight)
                         Eq. 52 (eq:flux-variance), Eq. 100 (eq:joint-flux-variance)
@@ -409,12 +415,11 @@ class PhotometryResult:
                         Eq. B8 (eq:om-optimal-weight)
       covariance      the covariance \Delta of the weight: \Delta_\oslash|_I or \mathcal C_\oslash
                         Eq. B2 (eq:om-model)
-    Differs from the paper: ``snr`` is the observed significance \widehat F_b/\sigma_F, while the
-      S/N \mathscr N_b := F_b\mathcal I_b^{1/2} of Eq. 53 (eq:transient-snr) (joint
-      Eq. 101 (eq:joint-transient-snr)) takes the true flux; for a weight other than the
-      covariance-aware one, ``information`` and ``zeta`` are those of that weight (the paper defines
-      \mathcal I_b and \zeta_b for the weight of Eq. 49 (eq:flux-weight), joint
-      Eq. 98 (eq:joint-flux-weight)).
+    The theoretical estimator S/N is \mathscr N_b := F_b/\sigma_F =
+      F_b\mathcal I_b^{1/2} (Eq. 53 (eq:transient-snr), Eq. 101 (eq:joint-transient-snr),
+      Eq. 155 (eq:computable-snr)). For other weights, ``information`` and ``zeta`` refer to
+      the weight actually used. The paper defines \mathcal I_b and \zeta_b for the weight of
+      Eq. 49 (eq:flux-weight), joint Eq. 98 (eq:joint-flux-weight).
     Beyond the paper: the ``*_scene_independent`` statistics (the formulas of
       App. B (app:optimal-photometry) with \mathcal C_\oslash as the covariance; the paper quotes
       flux statistics at the physical \Delta only) and the template weight ('template').
@@ -1903,6 +1908,7 @@ def _output_space_columns(cov, transform, T_trans, tol, maxiter, allow_unconverg
         delta_u = np.asarray(_to_host(delta_u)).real.astype(float).ravel()
         return np.asarray(transform.apply(delta_u), float).ravel()
 
+    _warn_large_tile_solve(cov.diff)
     cols = []
     for c in range(T_trans.shape[1]):
         w, info = pcg(apply_delta, T_trans[:, c], precond=None, tol=tol, maxiter=maxiter,
@@ -1990,10 +1996,11 @@ def covariance_solve(diff: DifferenceResult, values, tol=None,
 
 def transformed_weight(diff: DifferenceResult, x_adopted, transform,
                        covariance="physical", tol=None, maxiter=300):
-    r"""Compute the covariance-aware triplet weight in the output space of ``V``.
+    r"""Compute the certification baseline triplet weight in the output space of ``V``.
 
-    Implements App. B (app:optimal-photometry; Eq. "om-optimal-weight") on the
-    transformed adopted template triplet ``script-T = V T`` (Eqs.
+    For production use `support_weight` and `delivered_variance` (Sec. 5.6).
+    This solve applies Eq. "om-optimal-weight" (App. B) to the transformed
+    adopted template triplet ``script-T = V T`` (Eqs.
     "joint-tangent-columns", "transformed-transient-template"; single-template
     ``K = 1`` is not supported):
 
@@ -2038,12 +2045,13 @@ def transformed_weight(diff: DifferenceResult, x_adopted, transform,
         flux is ``omega . (V D)``. Pass together with ``transform=V`` to
         ``undula.mc``.
     information : float
-        Physical information ``1 / (omega^H V Delta|_I V^H omega)`` from one
-        physical covariance action (Table 1 P5/P6, `delivered_variance`, first
-        equality of Eq. "flux-variance"). Under ``covariance='scene-independent'``,
-        returns ``NaN`` (with a logged message) if any exposure lacks
-        ``physical_noise``; use `measure_flux` for ``*_scene_independent``
-        statistics.
+        Inverse variance ``1 / (omega^H V Delta|_I V^H omega)`` from one
+        covariance action (Table 1 P5/P6, `delivered_variance`, first equality
+        of Eq. "flux-variance"). With all maps present this is physical
+        information. On the ``'physical'`` route each missing ``physical_noise``
+        defaults to ``noise`` with one warning on covariance construction.
+        On the ``'scene-independent'`` route any missing map gives ``NaN``
+        with a warning. Use `measure_flux` for ``*_scene_independent`` statistics.
 
     Paper
     -----
@@ -2169,18 +2177,19 @@ def _positions(diff, positions):
 def measure_flux(diff: DifferenceResult, positions=None, tol=None,
                  maxiter=300, covariance="physical", weight="optimal",
                  transform=None) -> PhotometryResult:
-    r"""Covariance-aware matched-filter photometry at candidate positions.
+    r"""Measure flux at candidate positions with the certification baseline.
 
-    Certification baseline of the paper's photometry (Secs. 3.4, 4.3;
-    production runs use `support_weight`, Sec. 5.6). Always calibrates on the
+    For production use `support_weight` and `delivered_variance` (Sec. 5.6).
+    This matched filter (Secs. 3.4, 4.3) always calibrates on the
     adopted template triplet (eq:joint-tangent-columns; flux plus two
     positional derivatives) and evaluates ``F-hat = Re[omega^H D]`` (or
     ``omega . (V D)``; Eqs. "flux-estimator", "joint-flux-estimator"),
-    physical 1-sigma uncertainty ``(omega^H Delta omega)^{1/2}`` (first
-    equality of Eqs. "flux-variance", "joint-flux-variance"), observed
-    significance ``Z = F-hat / sigma_F``, physical information ``1 / Var``,
-    and S/N retention ``zeta = (I / I_inf)^{1/2}`` (Eqs. "snr-retention",
-    "ideal-reference-weight", "ideal-reference-snr") against physical ``Xi``.
+    1-sigma uncertainty ``(omega^H Delta omega)^{1/2}`` (first equality of
+    Eqs. "flux-variance", "joint-flux-variance"), observed significance
+    ``Z = F-hat / sigma_F`` and information ``1 / Var``. Physical S/N retention
+    ``zeta = (I / I_inf)^{1/2}`` (Eqs. "snr-retention",
+    "ideal-reference-weight", "ideal-reference-snr") requires all physical
+    maps and a valid science-only baseline at physical ``Xi``.
 
     Parameters
     ----------
@@ -2202,8 +2211,9 @@ def measure_flux(diff: DifferenceResult, positions=None, tol=None,
         "joint-flux-weight" for ``'physical'``; ``script-C`` of Eq.
         "practical-background-covariance" for ``'scene-independent'``) and
         select which auxiliary statistics are populated. On ``'physical'``,
-        missing ``physical_noise`` falls back to ``noise`` with one logged
-        warning (recorded in ``component``); on ``'scene-independent'``,
+        missing ``physical_noise`` falls back to ``noise`` with one warning on
+        covariance construction. Then ``component`` is ``'mixed'`` or
+        ``'scene-independent'`` and ``zeta`` is ``NaN``. On ``'scene-independent'``,
         ``*_scene_independent`` hold ``script-C`` statistics while primary
         physical fields require every exposure to carry ``physical_noise``
         (otherwise ``NaN`` with a logged message).
@@ -2261,15 +2271,14 @@ def measure_flux(diff: DifferenceResult, positions=None, tol=None,
                      V\Xi V^\dagger
                      Eq. 57 (eq:snr-retention), Eq. 102 (eq:joint-snr-retention),
                      Eq. 55 (eq:ideal-reference-weight), Eq. 56 (eq:ideal-reference-snr)
-        .snr       \widehat F_b\,\mathcal I_b^{1/2}, the observed significance (not \mathscr N_b)
-                     Eq. 53 (eq:transient-snr), Eq. 101 (eq:joint-transient-snr)
+        .snr       \widehat F_b/\sigma_F, observed significance as in Sec. 8.2 (sec:jwst-results)
+                     The theoretical S/N uses F_b/\sigma_F in Eq. 53 (eq:transient-snr),
+                     Eq. 101 (eq:joint-transient-snr) and Eq. 155 (eq:computable-snr).
     Formula, Eq. 49 (eq:flux-weight): \omega^p := Z^p{}_c\,(\mathscr G_b^{-1})^{c1},
       (\mathscr G_b)_{cc'} := \mathscr T_{pc}^*Z^p{}_{c'}, Z^p{}_c := (\Delta^+)^{pq}\mathscr T_{qc}
-    Differs from the paper: an image without a physical map (``physical_noise``) enters with its
-      scene-independent variance (\widetilde\Sigma or \widetilde\Xi of
-      Eq. 60 (eq:practical-input-covariance-components)), i.e. with \Sigma' or \Xi' set to zero for
-      that image, and one logged warning names it; ``component`` records the covariance actually
-      used.
+    On the ``'physical'`` route the fallback uses \widetilde\Sigma or \widetilde\Xi
+      (Eq. 60 (eq:practical-input-covariance-components)), setting \Sigma' or \Xi' to zero
+      only for exposures without ``physical_noise``.
     Beyond the paper: ``weight='template'``, the \widetilde\Xi-metric template weight
       \widetilde\Xi^{-1}T(\mathcal G^{-1})^{c1} with the Gram matrix \mathcal G of
       Eq. 74 (eq:joint-deflated-precision), which the paper does not use for photometry; and the

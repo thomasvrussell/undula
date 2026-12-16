@@ -148,9 +148,10 @@ class SceneFitConfig:
     ridge : float, default 0.004
         Relative ridge parameter; the absolute ridge applied is
         ``lambda = ridge * mean(diag(H) on band)`` (Eq.
-        "static-ridged-normal-matrix"; reference-only demonstrations in
-        Sec. 7.2 (sec:roman-example) and Sec. 8.2 (sec:jwst-position) use
-        ``0.004``, joint demonstrations use ``0.0063``). Setting ``ridge=0``
+        "static-ridged-normal-matrix"). The demonstrations in Sec. 7.2
+        (sec:roman-example) and Sec. 8.2 (sec:jwst-results) use ``0.004`` for
+        multiple references and ``0.0063`` for a single reference (Table 3,
+        Sec. 7.3 (sec:roman-tradeoff)). Setting ``ridge=0``
         selects the exact Moore-Penrose choice ``H^+`` (Eq. "scene-estimator",
         joint Eq. "joint-scene-solution"), running unpreconditioned CG from
         zero with refinement skipped so iterates remain in ``Range(H)`` and
@@ -574,23 +575,18 @@ class SceneModel:
         return self._diag
 
     def q_apply(self, v, k=None, tol=None, maxiter=None):
-        r"""Q_{lam,k} v: the regularized solution map applied to v (Eq.
-        "solution-map-action", Table 1 action S5, S6 on a
-        JointSceneModel), computed exactly as that equation prescribes: the
-        fit's own scheme of Eq. "static-refinement-workflow" rerun with v
-        in place of rho_oslash -- `solve.ridged_solve` with this model's
-        normal operator, Jacobi preconditioner and ridge: round 0 from
-        zero, then k rounds, each solved for its increment.  k defaults
-        to the model's refinement count; ``tol`` of every round as in the
-        class docstring (1e-8); ``maxiter`` per round (default `_budget`).
-        Returns (Q v, total CG iterations).
+        r"""Apply Q_{lam,k} to v and return (Q v, total CG iterations).
 
-        One-map consistency: with v = rho_oslash and the fit's ``tol``
-        and ``maxiter`` this is the fit's computation, so the fit equals
-        ``q_apply(rho)`` at ANY tolerance, not only at a tight one
-        (unlike summing the power series term by term, whose later solves
-        do not correct earlier CG error).  Each round's increment right-hand
-        side is formed directly from the preceding round's true residual.
+        `solve.ridged_solve` repeats the fit with v in place of rho_oslash
+        (Eq. "solution-map-action", Table 1 S5 or S6). At positive ridge it
+        uses the same normal operator and Jacobi preconditioner. Round 0
+        starts at zero. Each of k refinement rounds solves for the increment
+        from the preceding true residual (Eq. "static-refinement-workflow").
+        With v = rho_oslash and the fit's settings, ``q_apply(rho)`` therefore
+        reproduces the fit at any tolerance.
+
+        ``k`` defaults to the model's refinement count. Each round uses
+        ``tol`` (default 1e-8) and ``maxiter`` (default `_budget`).
 
         Q_{lam,k} = H_lam^{-1} sum_{iota<=k} (lam H_lam^{-1})^iota (Eq.
         "regularized-reconstruction"; joint Eq. "joint-solution-map") is
@@ -601,19 +597,15 @@ class SceneModel:
         weighting covariance is Q H Q (Eq.
         "matrix-free-background-action", first line).
 
-        Every round is checked and recorded (labels "q_apply round iota"):
-        one whose true residual misses ``tol`` raises
-        `solve.ConvergenceError` unless ``config.allow_unconverged``.
-        At lam = 0 (the exact choice) Q_{0,k} = H^+ (Eqs.
-        "scene-estimator" / "joint-scene-solution"): one unpreconditioned
-        solve from zero, the refinement rounds (all zero) skipped.  For v
-        outside Range(H) -- possible only at lam = 0, when the existence
-        condition Null(A) in Null(B) (Null(H_J) in Null(B) on a joint model)
-        fails for the exposure behind v -- CG cannot reach H^+ v (the
-        null-space part of the residual never shrinks), so that solve
-        raises, with an error naming the condition, instead of returning
-        an answer, whatever ``config.allow_unconverged`` says (that
-        option accepts unconverged solves at a positive ridge only).
+        Each round records its true residual. Missing ``tol`` raises
+        `solve.ConvergenceError` unless the ridge is positive and
+        ``config.allow_unconverged`` is set.
+
+        At lam = 0, Q_{0,k} = H^+ (Eqs. "scene-estimator" / "joint-scene-solution").
+        One unpreconditioned solve starts at zero and skips refinement.
+        It requires v in Range(H). A null-space component cannot shrink,
+        and failure raises even with ``allow_unconverged``. For science
+        right-hand sides the error names the existence condition below.
 
         Paper
         -----
@@ -634,8 +626,6 @@ class SceneModel:
         Formula, Eq. 122 (eq:solution-map-action):
           Q_{\oslash,\lambda,k}^{\alpha\beta}g_\beta
             =\widehat f_{\oslash,\lambda,k}^{\,\alpha}\Bigr|_{\rho_{\oslash}\to g}
-        Beyond the paper: the stopping rule (see `solve.ridged_solve`):
-          Secs. 2-6 name the CG method but no tolerance.
         """
         tol = self._solve_tol(tol, "q_apply")
         k = self.refine if k is None else int(k)
@@ -649,25 +639,18 @@ class SceneModel:
         return x, int(sum(i.iterations for i in infos))
 
     def q_apply_many(self, coeffs, k=None, tol=None, maxiter=None):
-        r"""Q_{lam,k} applied to a BATCH of coefficient grids ``coeffs``
-        (leading axis M): the chain of `q_apply` -- the fit's increment
-        form -- run in lockstep through the batched normal application
-        (n_trans NUFFTs / stacked FFTs), one `pcg_many` call per round
-        (`solve.ridged_solve_many`).
+        r"""Apply Q_{lam,k} to a batch of coefficient grids (leading axis M).
 
-        Per column the iterates are those of a standalone `q_apply` (up to
-        the summation order of the batched application), so the result
-        matches `q_apply` at the same tolerance; the batched applications
-        are what make the Monte-Carlo ensemble cheap.  Every batched round
-        is checked and recorded with one record per column (labels
-        "q_apply_many round iota"; it raises `solve.ConvergenceError`
-        when any column's true residual misses ``tol``, unless
-        ``config.allow_unconverged``; at ridge 0 it raises whatever that
-        option says, with the existence condition named; ``tol`` as in
-        the class docstring); at lam = 0 the solves run unpreconditioned
-        from zero and the refinement rounds are skipped, as in `q_apply`.
-        Returns (Q coeffs, total iterations), the total summing every
-        round's lockstep count.
+        `solve.ridged_solve_many` runs one `pcg_many` per round using batched
+        normal actions (n_trans NUFFTs / stacked FFTs). Each column follows
+        `q_apply` up to summation order. The return value is (Q coeffs, total
+        iterations), summing the lockstep count over rounds.
+
+        Each round records and checks the true residual of every column.
+        A column missing ``tol`` raises `solve.ConvergenceError` unless the
+        ridge is positive and ``config.allow_unconverged`` is set. At zero
+        ridge the unpreconditioned solves start at zero, skip refinement
+        and require the same range condition as `q_apply`.
 
         Paper
         -----
@@ -681,8 +664,6 @@ class SceneModel:
         Formula, Eq. 122 (eq:solution-map-action):
           Q_{\oslash,\lambda,k}^{\alpha\beta}g_\beta
             =\widehat f_{\oslash,\lambda,k}^{\,\alpha}\Bigr|_{\rho_{\oslash}\to g}
-        Beyond the paper: the stopping rule (see `solve.ridged_solve`):
-          Secs. 2-6 name the CG method but no tolerance.
         """
         tol = self._solve_tol(tol, "q_apply_many")
         k = self.refine if k is None else int(k)
@@ -699,25 +680,18 @@ class SceneModel:
         return self.xp.asarray(self.coefficients)
 
     def residual_filter(self, coeff, k=None, tol=None, maxiter=None):
-        r"""The residual filter delta - P = (lam H_lam^{-1})^(k+1)
-        applied to ``coeff``: the part of a trial scene that the
-        regularized fit fails to reproduce, before rendering -- the
-        factor (delta - P) of the residual static-scene response
-        C = V B (delta - P) of Eq. "gls-residual-operator" (joint
-        counterpart C_J, Eq. "joint-residual-operator"), and minus the
-        conditional-mean reconstruction error of Eq. "gls-mean-error"
-        for a scene equal to ``coeff``.  On an eigenmode of sensitivity
-        s_r it acts by [lam/(s_r+lam)]^(k+1), the complement of the
-        shrinkage factor phi_{lam,k,r} of Eq.
-        "regularized-shrinkage-factor".  (The paper gives the filter
-        itself no symbol.)
+        r"""Return the part of ``coeff`` that the fit misses before rendering.
 
-        At lam = 0 (the exact choice, P_+ = H^+ H, Sec. 3.6) the filter
-        is delta - P_+ = I - H^+ H, the projector onto Null(H) and the
-        lam -> 0+ limit of the chain, whatever k: the chain itself would
-        return the zero map there, so it is replaced by the projector
-        (`_null_space_projection`).  Every solve is checked and recorded;
-        ``tol`` as in the class docstring.
+        At positive ridge, delta - P = (lam H_lam^{-1})^(k+1) acts on each
+        eigenmode of sensitivity s_r by [lam/(s_r+lam)]^(k+1), the complement
+        of phi_{lam,k,r} (Eq. "regularized-shrinkage-factor"). Rendering this
+        residual gives C = V B (delta - P) or its joint counterpart C_J
+        (Eqs. "gls-residual-operator" / "joint-residual-operator").
+
+        At lam = 0, `_null_space_projection` applies delta - P_+ = I - H^+ H,
+        the projector onto Null(H) and the lam -> 0+ limit for any k.
+        Each solve is checked and recorded with the model's tolerance
+        convention.
 
         Paper
         -----
@@ -736,16 +710,14 @@ class SceneModel:
         Formula, Eq. 38 (eq:gls-mean-error):
           \mathcal E^\alpha(f):=\mathbb E[\widehat f^\alpha\mid f]-f^\alpha
             =\left(P^\alpha{}_{\beta}-\delta^\alpha{}_{\beta}\right)f^\beta
-        Differs from the paper: the route, not the quantity.  Sec. 5.6 (sec:computable-photometry)
-          evaluates this error, on the way to \mu^\bullet_\oslash(f) of
-          Eq. 153 (eq:computable-flux-bias), as Q_{\oslash,\lambda,k}(H_\oslash f) - f (the
-          H_\oslash action of Eq. 120 (eq:static-matrix-free-action), then the Q action of
-          Eq. 122 (eq:solution-map-action)); the code applies the identical closed form
-          \delta - P_\oslash = (\lambda H_{\oslash,\lambda}^{-1})^{k+1}, k + 1 ridged solves,
-          because the printed difference of two O(|f|) vectors cancels at a loose CG tolerance
-          (relative error about tol |f| / |E(f)|).  At ridge 0 the closed form is the
-          zero map, so the exact choice's \delta - P_+ = I - H^+H, the projector onto
-          \operatorname{Null}(H) of Sec. 3.6 (sec:exact-and-regularized-bias), is applied instead.
+        Sec. 5.6 (sec:computable-photometry) evaluates the error for
+          \mu^\bullet_\oslash(f) in Eq. 153 (eq:computable-flux-bias) as
+          Q_{\oslash,\lambda,k}(H_\oslash f) - f (Eq. 120 (eq:static-matrix-free-action),
+          Eq. 122 (eq:solution-map-action)). This filter returns its negative.
+          For positive ridge it uses k + 1 ridged solves to apply
+          \delta - P_\oslash = (\lambda H_{\oslash,\lambda}^{-1})^{k+1}, avoiding cancellation
+          between two O(|f|) vectors (relative error about tol |f| / |E(f)|).
+          At zero ridge see Sec. 3.6 (sec:exact-and-regularized-bias).
         """
         tol = self._solve_tol(tol, "residual_filter")
         k = self.refine if k is None else int(k)
@@ -914,15 +886,14 @@ class SceneModel:
                      Eq. 142 (eq:adopted-whitening-action), or the identity transform (mode 2,
                      V = I declared)
           C_\oslash  the residual static-scene response Eq. 41 (eq:gls-residual-operator) (joint
-                     Eq. 91 (eq:joint-residual-operator)) at V = \mathcal{V}^\bullet_\oslash; its
+                     Eq. 91 (eq:joint-residual-operator)) at the adopted V. Its
                      factor \delta - P_\oslash is `residual_filter`.  At ridge 0 the residual
                      vanishes at every position iff Eq. 26 (eq:null-inclusion) holds (joint
                      Eq. 107 (eq:joint-exact-cancellation-condition))
         Beyond the paper: the per-position point-source residual ratio
           \bigl\|(C_{\oslash})_{p\alpha}\vartheta^\alpha(\bm x)\bigr\|_2 /
           \bigl\|V_p{}^\ell B_{\ell\alpha}\vartheta^\alpha(\bm x)\bigr\|_2 itself and its
-          sweep maximum (`worst_point_source_residual`), together with mode 2 (the identity
-          transform, V = I declared).
+          sweep maximum (`worst_point_source_residual`).
         """
         from .operators import ResponseOperator
 
@@ -1074,8 +1045,8 @@ class SceneModel:
           `point_source_residual` over sampled positions \bm{x} \in \mathcal{T}_L that the science
           exposure covers (a lower bound on the maximum over the continuous covered part of the
           tile) -- together with the sampling rule (n_field midpoints per axis over
-          [margin, L - margin], n_sub = ceil(2 nu_c) + 1 sub-pixel phases per axis), the coverage
-          rule, and mode 2 (V = I).
+          [margin, L - margin], n_sub = ceil(2 nu_c) + 1 sub-pixel phases per axis) and
+          the coverage rule.
         """
         _require_transform(transform, "worst_point_source_residual")
         tol = self._solve_tol(tol, "worst_point_source_residual")
@@ -1285,7 +1256,7 @@ class BiasCapSweep(tuple):
     Sec. 3.6 (sec:exact-and-regularized-bias), Unbiasedness and Regularization.
       transform_name  the adopted V: scene-independent-whitening (\mathcal{V}^\bullet_\oslash,
                       mode 1, Eq. 142 (eq:adopted-whitening-action)) or identity (V = I declared,
-                      mode 2, beyond the paper)
+                      mode 2, Sec. 9.1 (sec:runtime))
     Beyond the paper: this bias-cap sweep and all its fields (`ratio`, `x_worst`, `positions`,
       `ratios`, and the coverage record).
     """

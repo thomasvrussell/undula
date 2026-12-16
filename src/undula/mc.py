@@ -248,11 +248,11 @@ class NoiseEnsemble:
       \rho_\alpha = A_{i\alpha}^*(\widetilde\Sigma^{-1})^{ij}R_j, (\rho_{\rm J})_\alpha =
       \rho_\alpha + \sum_{\mathscr b\in\mathcal B} B_{\ell\alpha}^*(\mathscr b)
       \mathcal M^{\ell m}(\mathscr b) S_m(\mathscr b)
-    Differs from the paper: an image without a physical map (``physical_noise``) is drawn from the
-      scene-independent variance recorded on it (\widetilde\Sigma or \widetilde\Xi of
-      Eq. 60 (eq:practical-input-covariance-components)), with one logged warning, so for that image
-      the products describe the first term of Eq. 61 (eq:practical-covariance-components) instead of
-      \Sigma or \Xi of Eq. 43 (eq:physical-noise-covariances); ``component`` records it.
+
+    A missing ``physical_noise`` map uses \widetilde\Sigma or \widetilde\Xi
+    (Eq. 60 (eq:practical-input-covariance-components)), the first term of
+    Eq. 61 (eq:practical-covariance-components). One warning lists the affected
+    images. ``component`` records the covariance used.
     """
 
     def __init__(self, model: SceneModel, n_mc: int, seed=0, tol=1e-3,
@@ -474,9 +474,8 @@ class NoiseEnsemble:
 
           returns  \eta^{(s)}_\ell, zero mean, covariance \Xi (a joint member: the draws of the fit)
                      Eq. 43 (eq:physical-noise-covariances)
-        Differs from the paper: as in `NoiseEnsemble`, an image without a physical map is drawn from
-          its scene-independent variance (\widetilde\Sigma or \widetilde\Xi of
-          Eq. 60 (eq:practical-input-covariance-components)), which `product_component` reports.
+
+        `product_component` reports any fallback described in `NoiseEnsemble`.
         """
         b = self._member_index(diff)
         if b is not None:
@@ -585,9 +584,8 @@ class NoiseEnsemble:
                        Eq. 123 (eq:native-difference), Eq. 146 (eq:delivered-difference)
         Formula, Eq. 123 (eq:native-difference): (D_\oslash|_I)_\ell(b) := S_\ell(b) -
           B_{\ell\alpha}(b)\,\widehat f_{\oslash,\lambda,k}^{\,\alpha}
-        Differs from the paper: as in `NoiseEnsemble`, an image without a physical map is drawn from
-          its scene-independent variance (\widetilde\Sigma or \widetilde\Xi of
-          Eq. 60 (eq:practical-input-covariance-components)), which `product_component` reports.
+
+        `product_component` reports any fallback described in `NoiseEnsemble`.
         """
         d = self.science_draws(diff) - self.rendered(diff)
         if transform is not None:
@@ -624,9 +622,8 @@ class NoiseEnsemble:
                        (\Delta_\oslash|_I)_{\ell\ell}: N_{\rm MC}^{-1}\sum_s(d^{(s)})^2
                        Eq. 147 (eq:delivered-physical-covariance), Eq. 46 (eq:cd),
                        Eq. 96 (eq:joint-cd)
-        Differs from the paper: as in `NoiseEnsemble`, an image without a physical map is drawn from
-          its scene-independent variance (\widetilde\Sigma or \widetilde\Xi of
-          Eq. 60 (eq:practical-input-covariance-components)), which ``return_component`` reports.
+
+        ``return_component=True`` reports any fallback described in `NoiseEnsemble`.
         """
         valid, _, _ = _science_pieces(diff)
         if pixel_indices is not None:
@@ -667,10 +664,8 @@ class NoiseEnsemble:
                             ``transform``), else (\Delta_\oslash|_I)_{\ell m}
                             Eq. 147 (eq:delivered-physical-covariance), Eq. 46 (eq:cd),
                             Eq. 96 (eq:joint-cd)
-        Differs from the paper: as in `NoiseEnsemble`, an image without a physical map is drawn from
-          its scene-independent variance (\widetilde\Sigma or \widetilde\Xi of
-          Eq. 60 (eq:practical-input-covariance-components)), which the block's ``component``
-          reports.
+
+        The block's ``component`` records any fallback described in `NoiseEnsemble`.
         """
         sel, _, _ = _disk_indices(diff, center, radius)
         d = self.difference_draws(diff, transform=transform)[:, sel]
@@ -748,9 +743,9 @@ class NoiseEnsemble:
                         Eq. 155 (eq:computable-snr): with ``transform`` and the adopted
                         weight of Eq. 150, the retention factor of Sec. 5.6 (Eq. 155 over
                         Eq. 56 under V = \mathcal V^\bullet_\oslash)
-        Differs from the paper: as in `NoiseEnsemble`, an image without a physical map is drawn from
-          its scene-independent variance (\widetilde\Sigma or \widetilde\Xi of
-          Eq. 60 (eq:practical-input-covariance-components)), which ``return_component`` reports.
+
+        ``return_component=True`` reports any fallback described in `NoiseEnsemble`.
+
         Beyond the paper: without ``omega`` (native) the weight is the \widetilde\Xi-metric template
           weight \widetilde\Xi^{-1}T(\mathcal G^{-1})^{c1}, with the Gram matrix \mathcal G of
           Eq. 74 (eq:joint-deflated-precision), which the paper does not use for photometry; for any
@@ -875,9 +870,8 @@ class NoiseEnsemble:
         Formula, Eq. 103 (eq:joint-crossepoch):
           \operatorname{Cov}(\widehat F_{{\rm J},b},\widehat F_{{\rm J},b'}) =
           \Re\{[\omega_{\rm J}^p(b)]^*(\Delta_{\rm J})_{pq}(b,b')\,\omega_{\rm J}^q(b')\}
-        Differs from the paper: as in `NoiseEnsemble`, an image without a physical map is drawn from
-          its scene-independent variance (\widetilde\Sigma or \widetilde\Xi of
-          Eq. 60 (eq:practical-input-covariance-components)), which ``return_component`` reports.
+
+        ``return_component=True`` reports any fallback described in `NoiseEnsemble`.
         """
         n = len(diffs)
         if len(omegas) != n:
@@ -928,7 +922,7 @@ def draw_ensemble(model: SceneModel, n_mc: int, seed=0, tol=1e-3,
         physical variance map ``physical_noise`` (Eq.
         "physical-noise-covariances"), and an image without one from the
         scene-independent variance recorded on it (its ``noise``), with
-        ONE logged warning naming those images.  'scene-independent':
+        one logged warning naming those images.  'scene-independent':
         every image from its ``noise`` (Sigma~ / Xi~, Eq.
         "practical-input-covariance-components"), silently.  The
         ensemble records ``component`` ('physical' / 'scene-independent'
@@ -966,11 +960,11 @@ def draw_ensemble(model: SceneModel, n_mc: int, seed=0, tol=1e-3,
     Formula, Eq. 94 (eq:joint-scene-covariance): \Pi_{\rm J}^{\alpha\beta} =
       G_{\rm R}^{\alpha i}\Sigma_{ij}(G_{\rm R}^{\beta j})^* + \sum_{\mathscr b\in\mathcal B}
       G_{\mathscr b}^{\alpha\ell}\,\Xi_{\ell m}(\mathscr b)\,(G_{\mathscr b}^{\beta m})^*
-    Differs from the paper: an image without a physical map (``physical_noise``) is drawn from the
-      scene-independent variance recorded on it (\widetilde\Sigma or \widetilde\Xi of
-      Eq. 60 (eq:practical-input-covariance-components)), with one logged warning, so for that image
-      the products describe the first term of Eq. 61 (eq:practical-covariance-components) instead of
-      \Sigma or \Xi of Eq. 43 (eq:physical-noise-covariances); ``component`` records it.
+
+    A missing ``physical_noise`` map uses \widetilde\Sigma or \widetilde\Xi
+    (Eq. 60 (eq:practical-input-covariance-components)), the first term of
+    Eq. 61 (eq:practical-covariance-components). One warning lists the affected
+    images. ``component`` records the covariance used.
     """
     if n_mc is None:
         raise TypeError("draw_ensemble() missing required argument n_mc")

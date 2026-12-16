@@ -4,6 +4,9 @@
 
 `undula.exact_whitening` was removed from the public package. The estimator,
 local-stationary whitening, photometry and scientific results are unchanged.
+Transformed certification solves in `measure_flux` and `transformed_weight`
+now share the native solver's warning above 5,000 retained modes, issued once
+per `DifferenceResult`.
 
 ## 0.7.5 (2026-12-12)
 

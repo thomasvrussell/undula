@@ -1,25 +1,22 @@
-"""Optional response checks and diagnostics of a static-scene fit: a fitted-scene
-diagnostic of Eq. 153 (beyond the paper; does not measure the true bias), the
-static-scene fit's maps without a fit, and the science exposure's response operator.
+"""Optional response checks and diagnostics for a fixed static-scene fit.
 
-The caller declares a fixed regularization operating point. These functions
-evaluate that fit; they do not select its ridge or refinement count, apply a
-campaign-derived bias multiplier, or certify an unknown transient-relative
-bias. A point-source residual sweep is a finite sample of this package's ratio
-(beyond the paper), not a certificate over every position in a continuous region.
+The caller chooses the ridge and refinement count. These functions leave both
+fixed. A point-source residual sweep samples a finite set of positions. It
+cannot certify the whole continuous region or an unknown transient-relative
+bias. No campaign-derived bias multiplier is applied.
 
 `fitted_scene_bias`
-    A fitted-scene diagnostic of Eq. 153 (eq:computable-flux-bias), beyond the
-    paper: Re[omega^H mu-bullet(f-hat)] with mu-bullet(f) = V B (delta - P) f
-    the static-scene bias of the delivered difference (Eq.
-    "difference-conditional-mean" / "joint-difference-mean" with the adopted
-    science-side transformation V) and omega the delivered-frame photometric
-    weight, i.e. script-B-bullet_{oslash,b}(f) of Eq. "computable-flux-bias"
-    evaluated with the fitted scene f-hat in place of the true static scene f.
-    It does not measure the true bias (it is shrunk on weak modes and carries
-    fit noise).  It equals the workflow's ``bias_fitted_scene`` rows
-    (omega-bullet . ``difference_bias``), and ``transform`` is required
-    (there is no native-frame fallback).
+    Beyond the paper, evaluate Eq. 153 (eq:computable-flux-bias) at the
+    fitted scene f-hat in place of the true scene f:
+
+        script-B-bullet_{oslash,b}(f-hat) = Re[omega^H mu-bullet(f-hat)],
+        mu-bullet(f) = V B (delta - P) f.
+
+    Both omega and the static-scene bias are in the delivered frame (Eqs.
+    "difference-conditional-mean" / "joint-difference-mean"). ``transform`` is
+    required. This gives the workflow's ``bias_fitted_scene`` rows
+    (omega-bullet . ``difference_bias``). Fit noise and shrinkage on weak
+    modes limit how well this diagnostic represents the true bias.
 `fitted_scene_bias_noise`
     Conditional physical-noise scale of that diagnostic at the same fixed
     production weight, propagated deterministically through its adjoint and
@@ -38,17 +35,10 @@ bias. A point-source residual sweep is a finite sample of this package's ratio
     An opt-in full-map Fourier-tail check, without a scene fit or a change to
     the retained cutoff. It is never called automatically by a workflow.
 
-Quantities the paper defines on the delivered difference image are
-computed there: `fitted_scene_bias` contracts the delivered-frame weight
-with the static-scene bias of the delivered difference, never a weight
-pulled back onto the native difference.
-
-Removed single-template helper: ``template_weight`` (the K = 1 calibrated
-weight u / gram_11 on the native difference) is no longer part of this
-module because the adopted template triplet is the only supported template
-set; its triplet counterpart in the Xi~ metric is
-``measure_flux(weight="template")`` (``WeightedScienceExposure.profiled_weight``
-on a joint member).  Accessing ``template_weight`` raises AttributeError.
+The adopted template triplet is the only supported template set. The retired
+``template_weight`` (K = 1, u / gram_11 on the native difference) raises
+``AttributeError``. Use ``measure_flux(weight="template")`` for the triplet in
+the Xi~ metric (``WeightedScienceExposure.profiled_weight`` on a joint member).
 """
 from __future__ import annotations
 
