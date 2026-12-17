@@ -23,7 +23,8 @@ pip install -e '.[fast,stpsf]'
 # Optional: notebooks and plotting
 pip install matplotlib jupyter
 
-# Optional: NVIDIA GPU support (CUDA 12)
+# Optional: NVIDIA GPU support (requires system CUDA 12 runtime libraries,
+# e.g. libcudart.so.12, libcufft.so.11, and libcusolver.so.11)
 pip install -e '.[fast,gpu,stpsf]'
 ```
 
@@ -69,7 +70,7 @@ python examples/run_example.py roman_reference_only
 python examples/run_example.py roman_joint --backend gpu
 ```
 
-Products (FITS images and `example_result.json`) are written to `example_output/<case>_<backend>_<size>/` or to a custom directory via `--out DIR`.
+Products (FITS images and `example_result.json`) are written to `example_output/<case>_<backend>_<size>/` or to a custom directory via `--out DIR`. Saved FITS images mark masked pixels as `NaN`; when reloading `photometric_weight.fits` into `physical_retention` or `NoiseEnsemble.flux_variance`, replace non-finite masked entries with `0.0` (e.g., `np.where(np.isfinite(weight), weight, 0.0)`).
 
 ### CPU Thread Settings
 
@@ -80,7 +81,7 @@ OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 UNDULA_CPU_THREADS=4 \
   python examples/run_example.py roman_reference_only
 ```
 
-Lower `UNDULA_CPU_THREADS` on shared machines to match your CPU allocation; setting it to `1` is useful for serial debugging but runs roughly 4x slower on full examples. Setting `OPENBLAS_NUM_THREADS` to a value other than `1` causes JWST exposure loading to fall back to serial execution. On the first JWST run, building the Matplotlib font cache can also add several seconds to startup.
+Lower `UNDULA_CPU_THREADS` on shared machines to match your CPU allocation; setting it to `1` is useful for serial debugging on CPU but runs roughly 4x slower on full examples. (`UNDULA_CPU_THREADS` applies to CPU runs; on `--backend gpu`, host ePSF preparation and JWST exposure loading use up to 8 host workers unless `WorkflowConfig.load_workers` is set lower.) Setting `OPENBLAS_NUM_THREADS` to a value other than `1` causes JWST exposure loading to fall back to serial execution. On the first JWST run, building the Matplotlib font cache can also add several seconds to startup.
 
 ## Reference Outputs
 

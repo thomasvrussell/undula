@@ -722,6 +722,8 @@ class RomanArrays:
         for iy, y in enumerate(gy):
             for ix, x in enumerate(gx):
                 key = (_array_digest(a[iy, ix]), float(x), float(y), shared_key, diff_key)
+                hd = dict(shared)
+                hd.update(DET_X=float(x), DET_Y=float(y), EXTNAME="OVERSAMP")
                 with self._roman_lock:
                     fut = self._roman_nodes.get(key)
                     owner = fut is None
@@ -730,8 +732,6 @@ class RomanArrays:
                         self._roman_nodes[key] = fut
                 futs[float(x), float(y)] = fut
                 if owner:
-                    hd = dict(shared)
-                    hd.update(DET_X=float(x), DET_Y=float(y), EXTNAME="OVERSAMP")
                     todo.append((key, fut, a[iy, ix], hd))
 
         def run_one(item):
@@ -743,20 +743,30 @@ class RomanArrays:
             except BaseException as exc:
                 fut.set_exception(exc)
                 with self._roman_lock:
-                    self._roman_nodes.pop(key, None)
+                    if self._roman_nodes.get(key) is fut:
+                        self._roman_nodes.pop(key, None)
                 raise
 
-        if len(todo) > 1:
-            workers = (_response_workers(False, len(todo), cap=8)
-                       if not self.gpu else min(8, _available_cpus(), len(todo)))
-            if workers > 1:
-                with ThreadPoolExecutor(max_workers=workers) as pool:
-                    list(pool.map(run_one, todo))
-            else:
-                for item in todo:
-                    run_one(item)
-        elif len(todo) == 1:
-            run_one(todo[0])
+        try:
+            if len(todo) > 1:
+                workers = (_response_workers(False, len(todo), cap=8)
+                           if not self.gpu else min(8, _available_cpus(), len(todo)))
+                if workers > 1:
+                    with ThreadPoolExecutor(max_workers=workers) as pool:
+                        list(pool.map(run_one, todo))
+                else:
+                    for item in todo:
+                        run_one(item)
+            elif len(todo) == 1:
+                run_one(todo[0])
+        except BaseException as exc:
+            with self._roman_lock:
+                for key, fut, _, _ in todo:
+                    if not fut.done():
+                        fut.set_exception(exc)
+                        if self._roman_nodes.get(key) is fut:
+                            self._roman_nodes.pop(key, None)
+            raise
 
         def lookup_node(st, hd, *, diffusion=None, coupling=None, **kw):
             fut = None if kw or coupling is not None else futs.get((float(hd["DET_X"]),
@@ -1872,9 +1882,26 @@ def show_variance_map(
 def report(case, result, expected, compare):
     mag, mag_err = ab_mag(result["flux_jy"], result["flux_error_jy"])
     is_sim = bool(expected) and "injected_flux_jy" in expected
-    lines = [f"{case}: tile {result['tile_size']} x {result['tile_size']}, fit converged "
-             f"{result['fit_converged']}, {result['seconds']:.0f} s"]
     st = result.get("stage_seconds")
+    extra_parts = []
+    if st:
+        if st.get("leverage") is not None:
+            extra_parts.append("leverage")
+        if st.get("mc_map") is not None:
+            extra_parts.append("MC map")
+    core_only = (
+        bool(extra_parts)
+        and result.get("seconds") is not None
+        and st.get("load_responses") is not None
+        and st.get("core") is not None
+        and abs(
+            float(result["seconds"])
+            - (float(st["load_responses"]) + float(st["core"]))
+        ) <= 1.0
+    )
+    time_note = f" (load + core; excludes {' & '.join(extra_parts)})" if core_only else ""
+    lines = [f"{case}: tile {result['tile_size']} x {result['tile_size']}, fit converged "
+             f"{result['fit_converged']}, {result['seconds']:.0f} s{time_note}"]
     if st:
         if st.get("prep") is not None and st.get("responses") is not None:
             parts = [

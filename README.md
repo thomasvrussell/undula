@@ -20,7 +20,7 @@ pip install -e '.[fast,stpsf]'
 
 Optional dependencies:
 * Notebooks and plotting: `pip install matplotlib jupyter`
-* NVIDIA GPU acceleration (CUDA 12): `pip install -e '.[fast,gpu,stpsf]'`
+* NVIDIA GPU acceleration (CUDA 12): `pip install -e '.[fast,gpu,stpsf]'` (requires compatible system CUDA 12 runtime libraries such as `libcudart.so.12`, `libcufft.so.11`, and `libcusolver.so.11`)
 
 ## Quickstart and Tutorials
 

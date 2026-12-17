@@ -1,5 +1,25 @@
 # Changelog
 
+## 0.7.8 (2026-12-17)
+
+The estimator, local-stationary whitening, photometry and scientific results are unchanged.
+
+- `_numpy_uses_openblas` now treats generic BLAS wrappers (`blas` / `cblas`, such as Linux
+  conda-forge NumPy builds linking OpenBLAS at runtime) conservatively as OpenBLAS while
+  continuing to recognize explicit non-OpenBLAS backends (`accelerate`, `mkl`, `blis`).
+- `whitening_residual` and `whitening_check` now honor explicit `transform.output_valid`
+  masks (intersected with the native science validity mask) when validating and sampling
+  check pixels, masking residual images, and computing off-diagonal statistics.
+- `support_weight` now validates science-grid shape and `output_valid` before computing the
+  transformed template footprint, raising a clear `ValueError` for cropped transforms.
+- Fixed a retry deadlock in `examples/undula_examples.py` (`RomanArrays._prepare_roman_grid_cached`)
+  where a failure during serial PSF node preparation (`UNDULA_CPU_THREADS=1`) left unstarted
+  placeholder futures in the node cache; clarified headline elapsed-time annotations in
+  `report()` when optional leverage or Monte Carlo map stages are listed separately.
+- Added `finufft>=2.2` to the `dev` extra, expanded CPU regression tests, and clarified
+  CUDA 12 runtime requirements, GPU host-worker scope, and FITS weight `NaN` zero-filling
+  in the documentation.
+
 ## 0.7.7 (2026-12-17)
 
 The estimator, local-stationary whitening, photometry and scientific results are unchanged.

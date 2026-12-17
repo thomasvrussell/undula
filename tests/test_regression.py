@@ -140,14 +140,50 @@ def test_output_mask():
     assert_allclose(draws.variance_map(diff, crop), draws.variance_map(diff).ravel()[26:29])
     with pytest.raises(ValueError, match="science grid"):
         draws.covariance_disk(diff, (3, 3), 1.1, crop)
+    crop_adj = SimpleNamespace(
+        apply=lambda row: row[26:29],
+        adjoint=lambda row: np.pad(row, (26, 64 - 29)),
+        output_valid=native[26:29],
+    )
+    with pytest.raises(ValueError, match="science grid"):
+        u.support_weight(diff, (3, 3), cov, transform=crop_adj, radius=10)
+    with pytest.raises(ValueError, match="science grid"):
+        u.whitening_residual(diff, crop_adj, [26], tol=1e-9)
     col_crop = SimpleNamespace(apply=lambda row: row[26:29, None], output_valid=native[26:29])
     with pytest.raises(ValueError, match="flat vector"):
         draws.variance_map(diff, col_crop)
 
+    # Whitening diagnostics honor explicit output_valid masks.
+    kernels = u.sample_window_kernels(diff, window=8, xi_c=2, n_probe=2, tol=1e-9)
+    for op in (transform, u.WhiteningTransform(kernels, valid=keep)):
+        with pytest.raises(ValueError, match="masked"):
+            u.whitening_residual(diff, op, [27], tol=1e-9)
+        res = u.whitening_residual(diff, op, [26], tol=1e-9)
+        assert np.isnan(res["residual"][0, 3, 3])
+        assert np.isnan(res["residual"][0, 3, 4])
+        assert np.isfinite(res["residual"][0]).ravel().tolist() == keep.tolist()
+        chk = u.whitening_check(diff, op, kernels, x_adopted=(3, 3), n_per_class=2, tol=1e-9)
+        assert (3, 3) not in chk["pixels"]
+        assert (3, 4) not in chk["pixels"]
+        assert all(np.isfinite(chk["variance_departure"]))
+        if isinstance(op, u.WhiteningTransform):
+            assert chk["summary"]["max_abs_variance_departure"] < 0.5
 
-@pytest.mark.parametrize("name, expected", [("accelerate", False), ("scipy-openblas", True)])
-def test_blas_name(monkeypatch, name, expected):
-    blas = {"name": name, "openblas configuration": "unknown"}
+
+@pytest.mark.parametrize(
+    "blas, expected",
+    [
+        ({"name": "accelerate", "openblas configuration": "unknown"}, False),
+        ({"name": "mkl-sdl", "openblas configuration": "unknown"}, False),
+        ({"name": "blis", "openblas configuration": "unknown"}, False),
+        ({"name": "scipy-openblas", "openblas configuration": "unknown"}, True),
+        ({"name": "blas", "openblas configuration": "unknown"}, True),
+        ({"name": "cblas", "openblas configuration": "unknown"}, True),
+        ({"name": "custom", "openblas configuration": "OpenBLAS 0.3.29"}, True),
+        ({}, False),
+    ],
+)
+def test_blas_name(monkeypatch, blas, expected):
     monkeypatch.setattr(np, "show_config", lambda mode: {"Build Dependencies": {"blas": blas}})
     assert _numpy_uses_openblas() is expected
 
@@ -170,11 +206,12 @@ def test_response_workers(monkeypatch):
 def test_banner_and_product_selection(monkeypatch, tmp_path):
     monkeypatch.setattr("undula._banner._shown", False)
     monkeypatch.setattr("undula._banner._enabled", True)
+    monkeypatch.setattr(u, "__version__", "9.9.9-test")
     monkeypatch.setenv("UNDULA_BANNER", "1")
     buf = io.StringIO()
     with contextlib.redirect_stderr(buf):
         _show_banner_once()
-    assert f"UNDULA v{u.__version__} " in buf.getvalue()
+    assert "UNDULA v9.9.9-test " in buf.getvalue()
 
     pytest.importorskip("astropy")
     from undula.io.level2 import read_products, write_products
@@ -258,6 +295,52 @@ def test_example_thread_limits(monkeypatch, tmp_path):
         out = runner._prepare_roman_grid_cached(arr, gx, gy, {"A": 1})
         assert len(out) == len(gx) * len(gy)
         assert seen_pools == expected_pools
+
+    # Serial failure must evict unstarted futures so a retry does not deadlock.
+    fail_once = {"flag": True}
+
+    def flaky_prepare(st, hd, **kw):
+        if fail_once["flag"]:
+            fail_once["flag"] = False
+            raise RuntimeError("transient node failure")
+        return SimpleNamespace(stamp=np.array(st, copy=True))
+
+    monkeypatch.setattr(stpsf_roman, "prepare_stpsf_roman", flaky_prepare)
+    monkeypatch.setenv("UNDULA_CPU_THREADS", "1")
+    retry_runner = object.__new__(examples.RomanArrays)
+    retry_runner.np = np
+    retry_runner.gpu = False
+    retry_runner._roman_lock = threading.Lock()
+    retry_runner._roman_nodes = {}
+    with pytest.raises(RuntimeError, match="transient node failure"):
+        retry_runner._prepare_roman_grid_cached(stamps, [1.0, 2.0, 3.0], [1.0, 2.0], {"A": 1})
+    assert retry_runner._roman_nodes == {}
+    retried = retry_runner._prepare_roman_grid_cached(stamps, [1.0, 2.0, 3.0], [1.0, 2.0], {"A": 1})
+    assert len(retried) == 6
+
+    # Headline timing clarifies when optional leverage / MC map stages are excluded.
+    rep_buf = io.StringIO()
+    with contextlib.redirect_stdout(rep_buf):
+        examples.report(
+            "jwst_joint",
+            dict(
+                tile_size=128,
+                fit_converged=True,
+                seconds=100.0,
+                flux_jy=1e-7,
+                flux_error_jy=1e-8,
+                snr=10.0,
+                retention=0.9,
+                stage_seconds=dict(
+                    prep=10.0, responses=30.0, load_responses=40.0,
+                    fit=20.0, whitening=20.0, photometry=20.0, core=60.0,
+                    leverage=15.0, mc_map=25.0,
+                ),
+            ),
+            expected=None,
+            compare=False,
+        )
+    assert "(load + core; excludes leverage & MC map)" in rep_buf.getvalue()
 
     env = {k: v for k, v in os.environ.items()
            if k not in ("OPENBLAS_NUM_THREADS", "OMP_NUM_THREADS", "UNDULA_CPU_THREADS")}

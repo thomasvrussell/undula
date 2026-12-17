@@ -630,7 +630,10 @@ class NoiseEnsemble:
              the draws of this product describe (`product_component`).
         pixel_indices : optional 1-D flat science-pixel indices; returns
              only their variances, as a flat array (NaN on masked pixels).
-             A transform changing the output length must supply ``output_valid``
+             Grid-ordered products (2-D maps and ``pixel_indices``) assume
+             ``transform.apply`` preserves native science-grid ordering and
+             zeros masked outputs consistently with ``output_valid``; a
+             transform changing the output length must supply ``output_valid``
              and returns a flat variance vector with ``pixel_indices=None``.
 
         Paper
@@ -727,7 +730,9 @@ class NoiseEnsemble:
             Single frozen weight vector to evaluate (required for an explicit
             transform object). Rescaled to unit response on the adopted template and
             verified against full triplet calibration (non-finite, zero-response,
-            or uncalibrated weights raise ``ValueError``). Native ``None``
+            or uncalibrated weights raise ``ValueError``; if reloaded from a FITS
+            product such as ``photometric_weight.fits`` where masked pixels are
+            stored as NaN, zero-fill masked entries first). Native ``None``
             defaults to the ``Xi~``-metric template weight
             ``Xi~^{-1} T (T^H Xi~^{-1} T)^{-1} e_1``.
         transform : object, 'identity', or None, optional

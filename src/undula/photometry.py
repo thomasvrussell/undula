@@ -1354,9 +1354,11 @@ def support_weight(diff: DifferenceResult, x_adopted, covariance, transform=None
     covariance : PhysicalDifferenceCovariance or similar
         Native difference covariance operator ``Delta|_I`` (Sec. 5.4).
     transform : object, 'identity', or None, optional
-        Science-side transformation ``V`` with ``apply`` / ``adjoint``.
-        ``None``, ``'identity'`` and identity maps keeping every valid science
-        pixel use the native weight. A narrower mask still selects pixels.
+        Science-side transformation ``V`` with ``apply`` / ``adjoint``
+        preserving the science grid. ``None``, ``'identity'`` and identity
+        maps keeping every valid science pixel use the native weight. A
+        narrower ``output_valid`` mask still selects delivered pixels; custom
+        operators must zero masked outputs consistently with ``output_valid``.
     radius : float or None, optional
         Support radius for ``S_b`` in shared-plane science-pixel units (using
         the WCS-distorted science geometry). ``None`` uses ``max(4.0, 1.5 * foot)``
@@ -1436,10 +1438,19 @@ def support_weight(diff: DifferenceResult, x_adopted, covariance, transform=None
     if transform is not None:
         T_trans = np.stack([np.asarray(transform.apply(T_trans[:, j]), float).ravel()
                             for j in range(T_trans.shape[1])], axis=1)  # script-T-bullet = V T
+        if T_trans.shape[0] != n:
+            raise ValueError("transform must preserve the science grid")
+    delivered_valid = valid
+    output_valid = getattr(transform, "output_valid", None)
+    if output_valid is not None:
+        output_valid = np.asarray(_to_host(output_valid), bool).ravel()
+        if output_valid.size != n:
+            raise ValueError("transform output_valid must match the science grid")
+        delivered_valid = valid & output_valid
     x_adopted = np.asarray(x_adopted, float)
     positions = np.asarray(diff.science_operator.geometry.positions, float)
     dist = np.linalg.norm(positions - x_adopted, axis=1)
-    amplitude = np.where(valid, np.abs(T_trans[:, 0]), 0.0)
+    amplitude = np.where(delivered_valid, np.abs(T_trans[:, 0]), 0.0)
     peak = float(amplitude.max())
     if peak <= 0:
         raise ValueError(f"the transformed template vanishes at {tuple(x_adopted)}")
@@ -1447,13 +1458,7 @@ def support_weight(diff: DifferenceResult, x_adopted, covariance, transform=None
     if radius is None:
         radius = max(4.0, 1.5 * foot)
     radius = float(radius)
-    support = (dist <= radius) & valid
-    output_valid = getattr(transform, "output_valid", None)
-    if output_valid is not None:
-        output_valid = np.asarray(_to_host(output_valid), bool).ravel()
-        if output_valid.size != support.size:
-            raise ValueError("transform output_valid must match the science grid")
-        support &= output_valid
+    support = (dist <= radius) & delivered_valid
     if not support.any():
         raise ValueError(f"empty support at {tuple(x_adopted)} with radius {radius}")
     sup_mask = support.astype(float)
@@ -1727,7 +1732,10 @@ def physical_retention(diff: DifferenceResult, x_adopted, omega, transform=None,
     Pass the pair returned by physical_flux_variance as variance and
     variance_info to reuse a checked covariance action. A variance without
     covariance/convergence provenance is refused. Statistical variance
-    propagation never rescales a PSF stamp.
+    propagation never rescales a PSF stamp. ``omega`` must be finite on the
+    delivered domain (if reloaded from a FITS product such as
+    ``photometric_weight.fits`` where masked pixels are stored as NaN,
+    zero-fill masked entries first).
 
     Missing physical maps, an explicitly allowed unconverged solve, failed
     calibration, or a singular baseline give NaN and a machine-readable

@@ -2506,6 +2506,19 @@ def background_whitening_check(image, background_mask, *, max_lag=4, min_pairs=3
     return record
 
 
+def _delivered_valid_mask(diff: DifferenceResult, transform):
+    """Flat host validity mask of the delivered science pixels: native science
+    valid pixels intersected with ``transform.output_valid`` when given."""
+    valid = _valid_mask(diff)
+    output_valid = getattr(transform, "output_valid", None)
+    if output_valid is not None:
+        output_valid = np.asarray(_to_host(output_valid), bool).ravel()
+        if output_valid.size != valid.size:
+            raise ValueError("transform output_valid must match the science grid")
+        valid = valid & output_valid
+    return valid
+
+
 def whitening_residual(diff: DifferenceResult, transform, pixels,
                        covariance=SCENE_INDEPENDENT, tol=1e-3, maxiter=1500):
     r"""The paper's check of the adopted whitening (Sec. 6.2, Eq.
@@ -2565,7 +2578,7 @@ def whitening_residual(diff: DifferenceResult, transform, pixels,
       (\mathcal C_{\oslash})_{\ell m}\bigl[(\mathcal V^\bullet_{\oslash})_q{}^m\bigr]^*
       -\delta_{pq}
     """
-    valid = _valid_mask(diff)
+    valid = _delivered_valid_mask(diff, transform)
     xp = diff.model.xp
     ny, nx = diff.shape
     nsamp = diff.science_operator.nsamp
@@ -2594,7 +2607,10 @@ def whitening_residual(diff: DifferenceResult, transform, pixels,
             e = np.zeros(nsamp)
             e[flat] = 1.0
             E.append(e)
-            Y.append(np.asarray(transform.adjoint(e), float))   # V^H e_q
+            y = np.asarray(transform.adjoint(e), float).ravel()
+            if y.size != nsamp:
+                raise ValueError("transform must preserve the science grid")
+            Y.append(y)                                        # V^H e_q
         Y = np.stack(Y)
         if apply_many is not None:
             cov_cols = np.asarray(_to_host(apply_many(
@@ -2607,6 +2623,8 @@ def whitening_residual(diff: DifferenceResult, transform, pixels,
             k = k0 + j
             flat = py * nx + px
             col = np.asarray(transform.apply(cov_cols[j].ravel()), float).ravel()
+            if col.size != nsamp:
+                raise ValueError("transform must preserve the science grid")
             rvec = (col - E[j]) * valid                        # V C V^H e_q - e_q
             dep[k] = rvec[flat]
             others = valid.copy()
@@ -2654,7 +2672,7 @@ def _spread_first(items, n, endpoint=True):
 _BOX_QUARTERS = ((1, 3), (3, 1), (1, 1), (3, 3))
 
 
-def _check_pixels(diff, kernels, x_adopted=None, n_per_class=3):
+def _check_pixels(diff, kernels, x_adopted=None, n_per_class=3, valid=None):
     """The deterministic pixel sample of `whitening_check`: [(row, col)],
     their classes (`CHECK_CLASSES`), and for every class that holds fewer
     pixels than asked a record {class: dict(asked, n, reason)}.
@@ -2675,7 +2693,7 @@ def _check_pixels(diff, kernels, x_adopted=None, n_per_class=3):
     shortfall means that no valid pixel of the interior boxes, or within
     2 px of a seam centre, is left outside the sample.  The transient
     class holds one pixel per adopted position."""
-    valid = _valid_mask(diff)
+    valid = _valid_mask(diff) if valid is None else np.asarray(valid, bool).ravel()
     ny, nx = diff.shape
     Vimg = valid.reshape(ny, nx)
     tiling = kernels.tiling
@@ -2867,7 +2885,9 @@ def whitening_check(diff: DifferenceResult, transform, kernels: WindowKernels = 
         raise TypeError(
             "whitening_check() missing 1 required positional argument: 'kernels'"
         )
-    pixels, classes, shortfall = _check_pixels(diff, kernels, x_adopted, n_per_class)
+    valid = _delivered_valid_mask(diff, transform)
+    pixels, classes, shortfall = _check_pixels(diff, kernels, x_adopted, n_per_class,
+                                               valid=valid)
     if shortfall:
         logger.info("whitening check: fewer pixels than asked -- %s",
                     "; ".join(f"{c}: {v['n']} of {v['asked']} ({v['reason']})"

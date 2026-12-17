@@ -2451,8 +2451,11 @@ def _check_rank(rank):
 
 
 def _numpy_uses_openblas() -> bool:
-    """True when numpy's configured BLAS is OpenBLAS (best-effort read of
-    ``np.show_config``; False when it cannot be told)."""
+    """True when numpy's configured BLAS is OpenBLAS or a generic BLAS
+    wrapper (such as conda-forge's ``blas``) that may link OpenBLAS at
+    runtime (best-effort read of ``np.show_config``; False when it is
+    known to be another backend such as Accelerate/MKL/BLIS or cannot be
+    told)."""
     try:
         cfg = np.show_config(mode="dicts")
     except Exception:
@@ -2468,7 +2471,11 @@ def _numpy_uses_openblas() -> bool:
             return False
     if isinstance(cfg, dict) and "Build Dependencies" in cfg:
         blas = (cfg.get("Build Dependencies") or {}).get("blas") or {}
-        return "openblas" in str(blas.get("name", "")).lower()
+        name = str(blas.get("name", "")).strip().lower()
+        openblas_cfg = str(blas.get("openblas configuration", "")).strip().lower()
+        if "openblas" in name or "openblas" in openblas_cfg:
+            return True
+        return name in ("blas", "cblas")
     return "openblas" in str(cfg).lower()
 
 
