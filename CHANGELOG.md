@@ -11,7 +11,8 @@ The estimator, local-stationary whitening, photometry and scientific results are
   member exposures, `write_products` consumes one-shot `select` iterators once, and the
   startup banner renders `undula.__version__` dynamically.
 - NumPy builds backed by Apple Accelerate are no longer misidentified as OpenBLAS, and the
-  example PSF-response prebuilder respects `build_thread_count()`.
+  example PSF preparation, JWST exposure loading, and response prebuilding respect
+  `build_thread_count()` on CPU.
 - The four example notebooks now default to `BACKEND = "cpu"` (`128 × 128` tile) with
   `OMP_NUM_THREADS=1` and `UNDULA_CPU_THREADS=8`, with refreshed CPU outputs.
 - Added data-free CPU regression tests to CI and updated the co-author list in `CITATION.cff`.

@@ -71,6 +71,17 @@ python examples/run_example.py roman_joint --backend gpu
 
 Products (FITS images and `example_result.json`) are written to `example_output/<case>_<backend>_<size>/` or to a custom directory via `--out DIR`.
 
+### CPU Thread Settings
+
+The example script and notebooks default to `OPENBLAS_NUM_THREADS=1`, `OMP_NUM_THREADS=1`, and `UNDULA_CPU_THREADS=8` when those variables are unset. Set them before starting Python or Jupyter (and restart an existing notebook kernel before re-running), for example:
+
+```bash
+OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 UNDULA_CPU_THREADS=4 \
+  python examples/run_example.py roman_reference_only
+```
+
+Lower `UNDULA_CPU_THREADS` on shared machines to match your CPU allocation; setting it to `1` is useful for serial debugging but runs roughly 4x slower on full examples. Setting `OPENBLAS_NUM_THREADS` to a value other than `1` causes JWST exposure loading to fall back to serial execution. On the first JWST run, building the Matplotlib font cache can also add several seconds to startup.
+
 ## Reference Outputs
 
 At `512 × 512` on a GPU, each case reproduces the supernova measurement from the paper's run. At `128 × 128` on a CPU, all four cases agree with the `512 × 512` measurement within about `0.01 σ`:

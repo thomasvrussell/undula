@@ -1,6 +1,11 @@
 """Small, data-free checks of the CPU pipeline and example defaults."""
+import concurrent.futures
 import contextlib
 import io
+import os
+import subprocess
+import sys
+import threading
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -178,3 +183,99 @@ def test_banner_and_product_selection(monkeypatch, tmp_path):
     write_products(tmp_path, planes, select=iter(["science", "mask"]))
     arrays, _, _ = read_products(tmp_path)
     assert set(arrays) == {"science", "mask"}
+
+
+def test_example_thread_limits(monkeypatch, tmp_path):
+    root = Path(__file__).resolve().parents[1]
+    monkeypatch.syspath_prepend(str(root / "examples"))
+    import undula_examples as examples
+
+    import undula.io.stpsf_roman as stpsf_roman
+    import undula.workflow as wf
+
+    monkeypatch.setattr(examples, "_available_cpus", lambda: 8)
+    if hasattr(u.response.os, "sched_getaffinity"):
+        monkeypatch.setattr(u.response.os, "sched_getaffinity", lambda _: set(range(8)))
+    monkeypatch.setattr(u.response.os, "cpu_count", lambda: 8)
+    monkeypatch.setenv("OPENBLAS_NUM_THREADS", "1")
+    monkeypatch.delenv("OMP_NUM_THREADS", raising=False)
+
+    def fake_case(load_workers=8):
+        entry = dict(path="a.fits", epsf_grid="g.fits", wcs_epsf_grid="g.fits",
+                     source_field_bounds=[0, 1, 0, 1], label="e0")
+        cfg = dict(
+            workflow=dict(ra=0.0, dec=0.0, L=128,
+                          products=["delivered_difference"], window=128, window_min=128,
+                          load_workers=load_workers),
+            references=[entry], sciences=[], target=entry,
+        )
+        return SimpleNamespace(bundle=tmp_path, config=cfg)
+
+    for requested, configured, expected in ((None, 8, 8), ("4", 8, 4), ("1", 8, 1), ("8", 2, 2)):
+        if requested is None:
+            monkeypatch.delenv("UNDULA_CPU_THREADS", raising=False)
+        else:
+            monkeypatch.setenv("UNDULA_CPU_THREADS", requested)
+        cfg, _, _, _ = examples.workflow_inputs(fake_case(configured), False, 128)
+        assert cfg.load_workers == expected
+
+    monkeypatch.setenv("OPENBLAS_NUM_THREADS", "8")
+    monkeypatch.setenv("UNDULA_CPU_THREADS", "4")
+    cfg, _, _, _ = examples.workflow_inputs(fake_case(8), False, 128)
+    assert wf._load_workers(cfg, 8) == 1
+
+    monkeypatch.setenv("OPENBLAS_NUM_THREADS", "1")
+    seen_pools = []
+    real_executor = concurrent.futures.ThreadPoolExecutor
+
+    def tracking_executor(*args, **kwargs):
+        seen_pools.append(kwargs.get("max_workers", args[0] if args else None))
+        return real_executor(*args, **kwargs)
+
+    monkeypatch.setattr(concurrent.futures, "ThreadPoolExecutor", tracking_executor)
+    monkeypatch.setattr(stpsf_roman, "prepare_stpsf_roman",
+                        lambda st, hd, **kw: SimpleNamespace(stamp=np.array(st, copy=True)))
+    monkeypatch.setattr(stpsf_roman, "prepare_stpsf_roman_grid",
+                        lambda stamps, gx, gy, hd, **kw: [
+                            stpsf_roman.prepare_stpsf_roman(
+                                stamps[iy, ix], dict(hd, DET_X=x, DET_Y=y))
+                            for iy, y in enumerate(gy) for ix, x in enumerate(gx)
+                        ])
+
+    stamps = np.arange(2 * 3 * 4 * 4, dtype=float).reshape(2, 3, 4, 4)
+    single_stamp = stamps[:1, :1]
+    cases = (("4", stamps, [1.0, 2.0, 3.0], [1.0, 2.0], [4]),
+             ("1", stamps, [1.0, 2.0, 3.0], [1.0, 2.0], []),
+             ("4", single_stamp, [1.0], [1.0], []))
+    for requested, arr, gx, gy, expected_pools in cases:
+        seen_pools.clear()
+        monkeypatch.setenv("UNDULA_CPU_THREADS", requested)
+        runner = object.__new__(examples.RomanArrays)
+        runner.np = np
+        runner.gpu = False
+        runner._roman_lock = threading.Lock()
+        runner._roman_nodes = {}
+        out = runner._prepare_roman_grid_cached(arr, gx, gy, {"A": 1})
+        assert len(out) == len(gx) * len(gy)
+        assert seen_pools == expected_pools
+
+    env = {k: v for k, v in os.environ.items()
+           if k not in ("OPENBLAS_NUM_THREADS", "OMP_NUM_THREADS", "UNDULA_CPU_THREADS")}
+    env["PYTHONPATH"] = f"{root / 'src'}{os.pathsep}{root / 'examples'}"
+    probe = (
+        "import json, os, undula_examples as ex; "
+        "ex.setup_environment(type('C', (), {'config': {}})()); "
+        "print(json.dumps({k: os.environ.get(k) for k in "
+        "('OPENBLAS_NUM_THREADS', 'OMP_NUM_THREADS', 'UNDULA_CPU_THREADS')}))"
+    )
+    res_default = subprocess.run([sys.executable, "-c", probe], env=env,
+                                 capture_output=True, text=True, check=True)
+    assert res_default.stdout.strip() == (
+        '{"OPENBLAS_NUM_THREADS": "1", "OMP_NUM_THREADS": "1", "UNDULA_CPU_THREADS": "8"}'
+    )
+    env_custom = dict(env, UNDULA_CPU_THREADS="4", OMP_NUM_THREADS="2")
+    res_custom = subprocess.run([sys.executable, "-c", probe], env=env_custom,
+                                capture_output=True, text=True, check=True)
+    assert res_custom.stdout.strip() == (
+        '{"OPENBLAS_NUM_THREADS": "1", "OMP_NUM_THREADS": "2", "UNDULA_CPU_THREADS": "4"}'
+    )

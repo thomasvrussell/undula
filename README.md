@@ -39,7 +39,7 @@ Four Jupyter notebooks in [`examples/`](examples/README.md) cover the Roman WFI 
 * `jwst_reference_only.ipynb`: JWST/NIRCam F090W subtraction and photometry of AT 2022aewf.
 * `jwst_joint.ipynb`: JWST/NIRCam F090W joint construction and photometry of SN 2023adto.
 
-See [examples/README.md](examples/README.md) for data download instructions and reference outputs.
+See [examples/README.md](examples/README.md) for data download instructions, CPU thread settings, and reference outputs.
 
 ## Contact and Citation
 

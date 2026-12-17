@@ -97,6 +97,11 @@ def workflow_inputs(case, gpu, size, variance_map=False, leverage=True, whitenin
             source_field_bounds=entry["source_field_bounds"], label=entry["label"])
 
     values = dict(config["workflow"], gpu=gpu)
+    if not gpu:
+        from undula.response import build_thread_count
+
+        load_workers = int(values.get("load_workers", WorkflowConfig.load_workers) or 1)
+        values["load_workers"] = max(1, min(load_workers, build_thread_count()))
     if size != values["L"]:
         values.update(L=size, window=min(values["window"], size),
                       window_min=min(values["window_min"], size))
@@ -742,9 +747,14 @@ class RomanArrays:
                 raise
 
         if len(todo) > 1:
-            workers = min(8, _available_cpus(), len(todo))
-            with ThreadPoolExecutor(max_workers=workers) as pool:
-                list(pool.map(run_one, todo))
+            workers = (_response_workers(False, len(todo), cap=8)
+                       if not self.gpu else min(8, _available_cpus(), len(todo)))
+            if workers > 1:
+                with ThreadPoolExecutor(max_workers=workers) as pool:
+                    list(pool.map(run_one, todo))
+            else:
+                for item in todo:
+                    run_one(item)
         elif len(todo) == 1:
             run_one(todo[0])
 
