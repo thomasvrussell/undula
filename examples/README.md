@@ -18,14 +18,14 @@ Install UNDULA from the repository root (Python 3.10+):
 
 ```bash
 # CPU (macOS and Linux)
-pip install -e '.[fast,stpsf]'
+pip install -e .
 
 # Optional: notebooks and plotting
 pip install matplotlib jupyter
 
 # Optional: NVIDIA GPU support (requires system CUDA 12 runtime libraries,
 # e.g. libcudart.so.12, libcufft.so.11, and libcusolver.so.11)
-pip install -e '.[fast,gpu,stpsf]'
+pip install -e '.[gpu]'
 ```
 
 Download and unpack the four example datasets (328–656 MB compressed per case) from the [`undula-data` v1.0.0 release](https://github.com/thomasvrussell/undula-data/releases/tag/v1.0.0):

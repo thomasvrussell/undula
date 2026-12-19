@@ -46,11 +46,11 @@ Notes
 -----
 In ``Paper`` docstring blocks, the paper's bullet accent is written
 ``X^\bullet`` and its fitted-exposure label ``\mathscr b``. Importing
-``undula`` remains lightweight (NumPy only; CuPy/cuFINUFFT, Astropy, and
-GalSim are optional or imported lazily).
+``undula`` remains lightweight (NumPy only; SciPy, GalSim, FINUFFT, Astropy,
+PySIAF, and optional GPU libraries are imported lazily when called).
 """
 
-__version__ = "0.7.8"
+__version__ = "0.8.0"
 
 from ._banner import set_banner_enabled
 from .detection import DetectionResult, score_map, score_positions

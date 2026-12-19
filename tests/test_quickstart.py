@@ -20,7 +20,6 @@ DATA = ROOT / "examples" / "data" / "roman_reference_only"
 @pytest.mark.skipif(not (DATA / "config.json").is_file(),
                     reason="the roman_reference_only example data are not in examples/data/")
 def test_quickstart_measures_the_paper_supernova_on_a_cpu(tmp_path):
-    pytest.importorskip("finufft")
     reference = json.loads((DATA / "expected.json").read_text())["cpu_128_reference"]
     out = tmp_path / "quickstart"
     run = subprocess.run(

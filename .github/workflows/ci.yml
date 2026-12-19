@@ -37,35 +37,34 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: ${{ matrix.python-version }}
-      - name: Install the base package (NumPy, SciPy, GalSim)
+      - name: Install the package with default CPU dependencies
         run: |
           python -m pip install --upgrade pip
           python -m pip install -e .
-      - name: Verify the dependency-minimal environment
-        # GalSim is a required dependency and brings Astropy with it; `import undula`
-        # must still load neither of them (both are imported only where used).
+          python -m pip check
+      - name: Verify default dependencies and lightweight import
+        # SciPy, GalSim, FINUFFT, Astropy and PySIAF are installed by default,
+        # while `import undula` must load NumPy alone (all other heavy packages
+        # load lazily when called).
         run: |
           python - <<'PY'
           import importlib.util
           import sys
-          optional = ('finufft', 'cupy', 'cufinufft', 'pysiaf', 'photutils', 'stpsf')
+
+          required = ('numpy', 'scipy', 'galsim', 'finufft', 'astropy', 'pysiaf')
+          optional = ('cupy', 'cufinufft', 'photutils', 'stpsf')
+
+          missing = [name for name in required if importlib.util.find_spec(name) is None]
+          assert not missing, f'Default install is missing required packages: {missing}'
+
           found = [name for name in optional if importlib.util.find_spec(name) is not None]
-          assert not found, f'Core CI must not rely on optional dependencies: {found}'
+          assert not found, f'Default install must not pull optional packages: {found}'
+
           import undula  # noqa: F401
-          loaded = [name for name in ('astropy', 'galsim') if name in sys.modules]
+
+          loaded = [name for name in required[1:] if name in sys.modules]
           assert not loaded, f'import undula must stay light, but it loaded {loaded}'
           PY
-      - name: Install the recommended CPU engine only
-        run: python -m pip install -e '.[fast]'
-      - name: Verify the CPU engine installs without GPU or optional astronomy packages
-        run: |
-          python - <<'PYTHON'
-          import importlib.util
-          assert importlib.util.find_spec('finufft') is not None
-          optional = ('cupy', 'cufinufft', 'pysiaf', 'photutils', 'stpsf')
-          found = [name for name in optional if importlib.util.find_spec(name) is not None]
-          assert not found, f'The CPU install must not bring GPU/optional astronomy packages: {found}'
-          PYTHON
       - name: Run CPU regression tests
         run: |
           python -m pip install pytest

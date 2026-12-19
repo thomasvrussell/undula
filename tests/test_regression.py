@@ -213,7 +213,6 @@ def test_banner_and_product_selection(monkeypatch, tmp_path):
         _show_banner_once()
     assert "UNDULA v9.9.9-test " in buf.getvalue()
 
-    pytest.importorskip("astropy")
     from undula.io.level2 import read_products, write_products
 
     planes = {"science": np.ones((4, 4)), "mask": np.zeros((4, 4), dtype="int16")}
