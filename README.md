@@ -12,7 +12,7 @@
 
 *Undersampled Native-pixel Differencing Using a Linear Algorithm*
 
-**UNDULA** (from Latin *undula*, "little wave") is a Python package for bias-controlled difference imaging and covariance-aware transient photometry on native detector pixels in undersampled space-based observations, such as **Roman WFI** and **JWST/NIRCam**. Representing the static sky with Fourier plane waves on a shared tangent plane, UNDULA models each exposure directly through its own WCS and spatially varying effective PSF, subtracts on native pixels without resampling, and provides both reference-only and joint constructions on GPU and CPU backends.
+**UNDULA** (from Latin *undula*, "little wave") is a Python package for bias-controlled difference imaging and high-precision transient photometry on native detector pixels without resampling, built for **Roman WFI**, **JWST/NIRCam**, and other undersampled space-based observations in applications such as Type Ia supernova cosmology. It fits a static scene in a Fourier basis on a shared plane through reference-only or joint constructions to deliver locally whitened difference images and covariance-aware linear photometry on GPU and CPU backends.
 
 ## Documentation
 
