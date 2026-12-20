@@ -12,7 +12,7 @@
 
 *Undersampled Native-pixel Differencing Using a Linear Algorithm*
 
-**UNDULA** (from Latin *undula*, "little wave") is a Python package for bias-controlled difference imaging and high-precision transient photometry on native detector pixels without resampling, built for **Roman WFI**, **JWST/NIRCam**, and other undersampled space-based observations in applications such as Type Ia supernova cosmology. It fits a static scene in a Fourier basis on a shared plane through reference-only or joint constructions to deliver locally whitened difference images and covariance-aware linear photometry on GPU and CPU backends.
+**UNDULA** (from Latin *undula*, "little wave") is a Python package for bias-controlled difference imaging and high-precision transient photometry on native detector pixels without resampling. It is built for undersampled space-based observations with **Roman WFI** and **JWST/NIRCam**, targeting precision applications such as Type Ia supernova cosmology.
 
 ## Documentation
 
@@ -20,7 +20,7 @@ Full documentation, interactive guides, tutorials, and API reference are availab
 
 **https://thomasvrussell.github.io/undula-doc/**
 
-- **[Overview](https://thomasvrussell.github.io/undula-doc/overview/):** native-pixel formulation, reference-only and joint constructions, and Roman WFI and JWST/NIRCam results
+- **[Overview](https://thomasvrussell.github.io/undula-doc/overview/):** framework summary and Roman WFI and JWST/NIRCam validation
 - **[How It Works](https://thomasvrussell.github.io/undula-doc/how-it-works/):** interactive visual walkthrough of UNDULA's native-pixel forward model
 - **[Installation](https://thomasvrussell.github.io/undula-doc/installation/):** CPU and GPU setup and environment configuration
 - **[Tutorials](https://thomasvrussell.github.io/undula-doc/tutorials/):** quickstart and step-by-step Roman WFI and JWST/NIRCam notebooks
